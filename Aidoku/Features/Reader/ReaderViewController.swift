@@ -1420,8 +1420,13 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
 
     /// The screen the webtoon opened the chapter at (or the slider dropped the user at) shows the pages down to
     /// `page`: they count as reached (SUWA-39 R2-I1).
+    ///
+    /// SUWA-39 R3-H1: the last page and the one before it do not count from the screen alone: a short chapter shows
+    /// its whole end on the screen it opens at (or where the slider drops the user), and the first touch would then
+    /// complete it without going down. Those two only count with a real page report going down.
     func webtoonScreenShows(upToPage page: Int) {
-        webtoonDescents[chapter.key]?.screenShows(upTo: page)
+        let totalPages = toolbarView.totalPages ?? 0
+        webtoonDescents[chapter.key]?.screenShows(upTo: min(page, totalPages - 2))
     }
 
     /// Whether the descent of the chapter being read allows its completion, without writing anything (SUWA-39 B1):
