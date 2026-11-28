@@ -1121,13 +1121,17 @@ extension ImagePipelineSwappingTests {
     /// R3-H4: the slider on short pages (150 pt on an iPad's screen): letting go of it drops the user at a page and the
     /// screen shows the ones below it. The first drag that follows tells the page in the middle of the screen, which is
     /// beyond the margin from the page the slider reported but not from the last one the screen showed: not a jump. It
-    /// kills the mutant that does not tell the screen when the slider is let go.
+    /// kills the mutant that does not tell the screen when the slider is let go (after a first touch: before it, the opening
+    /// screen's pending report would tell the screen the slider dropped them at on the next touch anyway).
     @Test(.timeLimit(.minutes(2))) func theSliderOnShortPagesCountsWhatTheScreenShowsWhereItDropsTheUser() async throws {
         let opened = try await open(
             mangaKey: "barracorta", startPage: 1, holding: { _ in false }, chain: ["k1"], startKey: "k1",
             windowSize: CGSize(width: 768, height: 1024), pageCount: 30, pageSize: { _, _ in CGSize(width: 768, height: 150) }
         )
         let chapterId = opened.ids[0]
+        // the user moves first (a drag of a page): the screen it opened at has been told, so what tells the screen where the
+        // slider drops them is the slider itself and not that first touch
+        try await readsDown(opened, rows: [3])
         let slider = opened.reader.pageSlider
         slider.currentValue = 0.2
         opened.reader.sliderMoved(slider)
