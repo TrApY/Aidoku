@@ -935,5 +935,91 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+
+    // MARK: - SUWA-39 ronda 3
+
+    /// R3-H1: a chapter of `pageCount` pages of `pageHeight` pt on an iPad's screen (`window`), opened at `startPage`:
+    /// the pages from there to the last one all show on the screen it opened at (the final transition is a square as wide
+    /// as the screen, so it shows whole only when `transitionWhole`).
+    private func aShortChapterOnAnIPad(
+        _ mangaKey: String,
+        pageCount: Int,
+        startPage: Int,
+        window: CGSize = CGSize(width: 768, height: 1024),
+        pageHeight: CGFloat = 150,
+        transitionWhole: Bool = false
+    ) async throws -> Opened {
+        let opened = try await open(
+            mangaKey: mangaKey, startPage: startPage, holding: { _ in false }, chain: ["h1"], startKey: "h1",
+            windowSize: window, pageCount: pageCount, pageSize: { _, _ in CGSize(width: window.width, height: pageHeight) }
+        )
+        let webtoon = opened.webtoon
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(webtoon.lowestVisiblePage() == pageCount, "the opening screen shows down to page \(String(describing: webtoon.lowestVisiblePage())), not \(pageCount): \(viewport)")
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        if transitionWhole {
+            try #require(
+                transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+                "the final transition is not whole on the opening screen: \(transition) in \(viewport)"
+            )
+        } else {
+            try #require(transition.maxY > viewport.maxY + 1, "the final transition is whole on the opening screen: \(transition) in \(viewport)")
+        }
+        try #require(opened.reader.currentPage == startPage, "opened at page \(opened.reader.currentPage), not at \(startPage)")
+        return opened
+    }
+
+    /// The user puts a finger on the content and lets go (the chapter fits in the screen: there is nothing to move).
+    private func touchesAndLetsGo(_ opened: Opened) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// R3-H1 (i): 5 pages of 150 pt on an iPad, opened at the first: the screen shows all of them. The user drags up to
+    /// the end in one go (the final transition whole, the middle of the screen in it) and lets go: the screen it opened
+    /// at does not complete the chapter. The last page and the one before it only count with a real page report going
+    /// down.
+    @Test(.timeLimit(.minutes(2))) func aShortChapterWhoseEndShowsWhenItOpensIsNotCompletedByTheFirstTouch() async throws {
+        let opened = try await aShortChapterOnAnIPad("cortoabrir", pageCount: 5, startPage: 1)
+        let chapterId = opened.ids[0]
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by the screen it opened at; the journal says \(notes); at page \(opened.reader.currentPage)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// R3-H1 (ii), protector (born green): the same chapter read down for real, page after page, to the transition:
+    /// completed.
+    @Test(.timeLimit(.minutes(2))) func goingDownTheShortChapterForRealToItsTransitionCompletes() async throws {
+        let opened = try await aShortChapterOnAnIPad("cortobajar", pageCount: 5, startPage: 1)
+        let chapterId = opened.ids[0]
+        try await readsDown(opened, rows: [2, 3, 4, 5])
+        try await readsDown(opened, rows: [6])
+        let completed = await completedInHistory(chapterId)
+        let refusals = journalLines(chapterId, startingWith: "webtoon: no completa")
+        #expect(completed, "not completed; the journal says \(refusals); at page \(opened.reader.currentPage)")
+        #expect(refusals.isEmpty, "\(refusals)")
+        await opened.close()
+    }
+
+    /// R3-H1 (iii): reopened at total − 3 (page 5 of 8, 80 pt pages on a 1024×1366 iPad) with everything down to the
+    /// final transition, whole, in view, and letting go without going down: not completed.
+    @Test(.timeLimit(.minutes(2))) func reopeningThreePagesFromTheEndWithEverythingInViewAndLettingGoDoesNotComplete() async throws {
+        let opened = try await aShortChapterOnAnIPad(
+            "cortoreabrir", pageCount: 8, startPage: 5, window: CGSize(width: 1024, height: 1366), pageHeight: 80, transitionWhole: true
+        )
+        let chapterId = opened.ids[0]
+        touchesAndLetsGo(opened)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by letting go at page 5 of 8; the journal says \(notes)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
 }
 }
