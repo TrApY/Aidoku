@@ -1248,7 +1248,7 @@ extension ReaderWebtoonViewController {
                 inForeground: UIApplication.shared.applicationState != .background
             )
         {
-            if !journaledEnds.contains(chapter.key) { // pendiente[J#9]
+            if delegate?.webtoonDescentAllowsCompletion() ?? true, !journaledEnds.contains(chapter.key) {
                 journaledEnds.insert(chapter.key)
                 CompletionJournal.record(
                     .init(sourceKey: viewModel.manga.sourceKey, mangaKey: viewModel.manga.key, chapterKey: chapter.key),

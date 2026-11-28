@@ -1427,7 +1427,8 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
     /// Whether the descent of the chapter being read allows its completion, without writing anything (SUWA-39 B1):
     /// the webtoon asks before it notes «webtoon: transición final», so a refusal is not preceded by it.
     func webtoonDescentAllowsCompletion() -> Bool {
-        true // pendiente[J#4]
+        guard reader is ReaderWebtoonViewController else { return true }
+        return (webtoonDescents[chapter.key] ?? .init()).allowsCompletion(totalPages: toolbarView.totalPages ?? 0)
     }
 
     /// Whether the webtoon may complete `chapter`: only after going down it to its last page (SUWA-39 B1). A refusal
