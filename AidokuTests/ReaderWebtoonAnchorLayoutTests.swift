@@ -1115,5 +1115,41 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+
+    // MARK: - SUWA-39 ronda 3, H4
+
+    /// R3-H4: the slider on short pages (150 pt on an iPad's screen): letting go of it drops the user at a page and the
+    /// screen shows the ones below it. The first drag that follows tells the page in the middle of the screen, which is
+    /// beyond the margin from the page the slider reported but not from the last one the screen showed: not a jump. It
+    /// kills the mutant that does not tell the screen when the slider is let go.
+    @Test(.timeLimit(.minutes(2))) func theSliderOnShortPagesCountsWhatTheScreenShowsWhereItDropsTheUser() async throws {
+        let opened = try await open(
+            mangaKey: "barracorta", startPage: 1, holding: { _ in false }, chain: ["k1"], startKey: "k1",
+            windowSize: CGSize(width: 768, height: 1024), pageCount: 30, pageSize: { _, _ in CGSize(width: 768, height: 150) }
+        )
+        let chapterId = opened.ids[0]
+        let slider = opened.reader.pageSlider
+        slider.currentValue = 0.2
+        opened.reader.sliderMoved(slider)
+        // the finger stays on the slider a moment: the pages where it dropped are measured (they shrink from their
+        // provisional height to 150 pt) and the screen shows the ones below
+        try await Task.sleep(for: .seconds(2))
+        opened.reader.sliderStopped(slider)
+        try await Task.sleep(for: .seconds(1))
+        let page = opened.reader.currentPage
+        let lowest = try #require(opened.webtoon.lowestVisiblePage(), "no page on screen after the slider")
+        try #require(lowest - page >= 3, "the screen after the slider shows pages \(page)...\(lowest): too few for the test")
+        try #require(lowest + 1 < 30, "the slider dropped the user too low: \(page)...\(lowest)")
+        // the first drag: the middle of the screen at the page below the lowest one the screen showed
+        try await readsDown(opened, rows: [lowest + 1])
+        try await readsDown(opened, rows: Array((lowest + 2)...30))
+        try await readsDown(opened, rows: [31])
+        let completed = await completedInHistory(chapterId)
+        let refusals = journalLines(chapterId, startingWith: "webtoon: no completa")
+        #expect(completed, "not completed after the slider (dropped at \(page), screen down to \(lowest)); the journal says \(refusals)")
+        #expect(refusals.isEmpty, "\(refusals)")
+        await opened.close()
+    }
+
 }
 }
