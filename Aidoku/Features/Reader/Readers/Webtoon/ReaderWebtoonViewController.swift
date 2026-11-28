@@ -1728,6 +1728,9 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         // ones that count now start from here (SUWA-39 R2-m2)
         sectionGeneration += 1
         sectionChanges = 0
+        // the loads of the chapters before that never came back no longer hold the reader (SUWA-39 R3-H3)
+        loadingNext = false
+        loadingPrevious = false
         screenReachPending = false
         infiniteLoadSkipped = false
         self.chapter = chapter
