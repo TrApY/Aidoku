@@ -811,6 +811,43 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    /// The user drags to the very end: the bottom of the screen at the end of the content, the final transition entirely
+    /// on screen and the middle of the screen still on the last page. That is the reader's own completion
+    /// (`checkInfiniteLoad`), not a page report.
+    private func scrollsToTheEnd(_ opened: Opened) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(
+            CGPoint(x: 0, y: webtoon.collectionNode.view.contentSize.height - webtoon.collectionNode.bounds.height),
+            animated: false
+        )
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// R2 limpieza / T2: the user jumps down without the slider (2 → 11 of 12) and goes on to the very end, where the
+    /// reader sees the final transition by itself (`checkInfiniteLoad`, not a page report): the chapter is not
+    /// completed, the journal says why (once) and, with a refusal, does not note «webtoon: transición final» before it.
+    @Test(.timeLimit(.minutes(2))) func aJumpWithoutTheSliderThenTheFinalTransitionDoesNotCompleteNorNoteTheEnd() async throws {
+        let opened = try await open(mangaKey: "saltofinal", startPage: 2, holding: { _ in false }, chain: ["f1"], startKey: "f1")
+        let chapterId = opened.ids[0]
+        let webtoon = opened.webtoon
+        try await readsDown(opened, rows: [11, 12])
+        scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        // the moment is the one: the final transition whole on screen, the page reported the last one (not the transition)
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(
+            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            "the final transition is not whole on screen: \(transition) in \(viewport)"
+        )
+        try #require(opened.reader.currentPage == 12, "the reader is at page \(opened.reader.currentPage)")
+        #expect(await storedProgress(chapterId).completed == false, "completed after a jump from page 2 to 11")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa") == ["webtoon: no completa, salto 2→11"])
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted before the refusal")
+        await opened.close()
+    }
 
 
 
