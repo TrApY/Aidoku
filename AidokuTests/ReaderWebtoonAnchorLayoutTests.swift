@@ -814,13 +814,16 @@ extension ImagePipelineSwappingTests {
     /// The user drags to the very end: the bottom of the screen at the end of the content, the final transition entirely
     /// on screen and the middle of the screen still on the last page. That is the reader's own completion
     /// (`checkInfiniteLoad`), not a page report.
-    private func scrollsToTheEnd(_ opened: Opened) {
+    /// The pages on screen are those of the new offset when the drag ends (it takes the collection a moment, as it does
+    /// the real drag: its end is after many frames).
+    private func scrollsToTheEnd(_ opened: Opened) async throws {
         let webtoon = opened.webtoon
         webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
         webtoon.scrollView.setContentOffset(
             CGPoint(x: 0, y: webtoon.collectionNode.view.contentSize.height - webtoon.collectionNode.bounds.height),
             animated: false
         )
+        try await Task.sleep(for: .milliseconds(500))
         webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
     }
 
@@ -832,7 +835,7 @@ extension ImagePipelineSwappingTests {
         let chapterId = opened.ids[0]
         let webtoon = opened.webtoon
         try await readsDown(opened, rows: [11, 12])
-        scrollsToTheEnd(opened)
+        try await scrollsToTheEnd(opened)
         try await Task.sleep(for: .seconds(2))
         // the moment is the one: the final transition whole on screen, the page reported the last one (not the transition)
         let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
