@@ -1021,5 +1021,92 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+
+    // MARK: - SUWA-39 ronda 3, H2
+
+    /// R3-H2: j1 (17 pages) with its final transition whole on screen; then the reader is told j2 (40 pages), which opens
+    /// at `openAt`, and its pages are held: until they come `chapters` is [j2] and the pages, the collection and the toolbar
+    /// are j1's.
+    private func theNewChapterLoadingOverTheEndOfTheOld(_ mangaKey: String, openAt: Int, gate: Gate) async throws -> Opened {
+        let opened = try await open(
+            mangaKey: mangaKey, startPage: 16, holding: { _ in false }, chain: ["j1", "j2"], startKey: "j1", pageCount: 17
+        )
+        let webtoon = opened.webtoon
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let next = try #require(opened.chain.first { $0.key == "j2" })
+        await DataRepositories.shared.history.savePage(PageSave(chapter: opened.ids[1], page: openAt, totalPages: 40))
+        webtoon.viewModel.preloadedChapter = next
+        webtoon.viewModel.preloadedPages = try Self.pages(sourceKey: opened.sourceKey, chapterKey: "j2", in: opened.directory, count: 40)
+        webtoon.pagesLoadGate = { await gate.wait() }
+        opened.reader.setChapter(next)
+        opened.reader.loadCurrentChapter()
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(webtoon.chapters.map(\.key) == ["j2"], "\(webtoon.chapters.map(\.key))")
+        try #require(opened.sections == 1, "the collection has \(opened.sections) sections")
+        // j1's final transition is still whole on the screen
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(
+            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            "the old final transition is not whole on screen: \(transition) in \(viewport)"
+        )
+        return opened
+    }
+
+    /// The pages of the new chapter come: the reader opens it.
+    private func theNewChapterComes(_ opened: Opened, gate: Gate) async throws {
+        await gate.open()
+        opened.webtoon.pagesLoadGate = nil
+        try await waitUntil { opened.webtoon.anchor?.chapterKey == "j2" }
+    }
+
+    /// R3-H2 (i): j2 opens at page 20 and the old transition is on screen: the end of a scroll completes nothing.
+    @Test(.timeLimit(.minutes(2))) func theEndOfAScrollOverTheOldTransitionWhileTheNewChapterLoadsDoesNotCompleteIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandofin", openAt: 20, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end; the journal says \(notes)")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
+    /// R3-H2 (i), the other way in: a page turn by tap ends with the end of its animation.
+    @Test(.timeLimit(.minutes(2))) func aPageTurnTapOverTheOldTransitionWhileTheNewChapterLoadsDoesNotCompleteIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandotoque", openAt: 20, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.moveRight()
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end; the journal says \(notes)")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
+    /// R3-H2 (ii): j2 opens at page 3: it is not completed and the journal does not say «no completa» about it either
+    /// (the old chapter's end is not its end).
+    @Test(.timeLimit(.minutes(2))) func theOldTransitionWhileTheNewChapterLoadsAtPage3NeitherCompletesNorNotesAnything() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandotres", openAt: 3, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        webtoon.moveRight()
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end")
+        #expect(notes.isEmpty, "the journal says \(notes) about j2")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
 }
 }
