@@ -476,10 +476,11 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// at counts (SUWA-39 R2-I1). `force`: right now, whether or not the screen was pending.
     private func noteScreenReach(force: Bool = false) {
         guard screenReachPending || force else { return }
+        // nothing to tell yet (the batch is not applied, the pages are not there): the screen is still pending
+        // (SUWA-39 R3-H5)
+        guard let page = lowestVisiblePage() else { return }
         screenReachPending = false
-        if let page = lowestVisiblePage() {
-            delegate?.webtoonScreenShows(upToPage: page)
-        }
+        delegate?.webtoonScreenShows(upToPage: page)
     }
 
     /// The page of the anchor, counted as getCurrentPage() counts them, when it is in the current chapter.
