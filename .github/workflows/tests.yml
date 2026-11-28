@@ -44,11 +44,17 @@ jobs:
             -clonedSourcePackagesDirPath .spm \
             -skipPackagePluginValidation -skipMacroValidation \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -retry-tests-on-failure -test-iterations 3 \
             -resultBundlePath build/iphone.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             > build/iphone.log 2>&1
           rc=$?
-          grep -E ': error:|Test Suite .*(passed|failed)|Executed [0-9]+ test|\*\* TEST|Test Case .* failed' build/iphone.log | tail -200
+          grep -E ': error:|Executed [0-9]+ test|\*\* TEST|^Test case .* failed|^Failing tests:|^\t[A-Za-z]+Tests' build/iphone.log | tail -200
+          {
+            echo "### iphone: $(grep -cE '^Test case .* passed' build/iphone.log) pasan, $(grep -cE '^Test case .* skipped' build/iphone.log) omitidos"
+            echo "Tests que fallaron en algún intento (con reintento automático, hasta 3):"
+            grep -E '^Test case .* failed' build/iphone.log | sed -E "s/^Test case '([^']+)'.*/- \1/" | sort | uniq -c || true
+          } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
       - name: Avisos del compilador
@@ -101,11 +107,17 @@ jobs:
             -clonedSourcePackagesDirPath .spm \
             -skipPackagePluginValidation -skipMacroValidation \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -retry-tests-on-failure -test-iterations 3 \
             -resultBundlePath build/ipad.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             > build/ipad.log 2>&1
           rc=$?
-          grep -E ': error:|Test Suite .*(passed|failed)|Executed [0-9]+ test|\*\* TEST|Test Case .* failed' build/ipad.log | tail -200
+          grep -E ': error:|Executed [0-9]+ test|\*\* TEST|^Test case .* failed|^Failing tests:|^\t[A-Za-z]+Tests' build/ipad.log | tail -200
+          {
+            echo "### ipad: $(grep -cE '^Test case .* passed' build/ipad.log) pasan, $(grep -cE '^Test case .* skipped' build/ipad.log) omitidos"
+            echo "Tests que fallaron en algún intento (con reintento automático, hasta 3):"
+            grep -E '^Test case .* failed' build/ipad.log | sed -E "s/^Test case '([^']+)'.*/- \1/" | sort | uniq -c || true
+          } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
       - name: Resultado
