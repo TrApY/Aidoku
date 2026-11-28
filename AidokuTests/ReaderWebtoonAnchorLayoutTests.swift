@@ -784,12 +784,14 @@ extension ImagePipelineSwappingTests {
     /// R2-m2: a batch that never comes back (the chapter in, the collection not told) must not freeze the reader for
     /// good: opening another chapter starts from nothing, and its pages are told and it is completed.
     @Test(.timeLimit(.minutes(2))) func aBatchThatNeverComesBackDoesNotFreezeTheNextChapter() async throws {
-        let opened = try await open(mangaKey: "lotecolgado", startPage: 6, holding: { _ in false }, chain: ["d1", "d2", "d3"], startKey: "d1")
+        let opened = try await open(mangaKey: "lotecolgado", startPage: 6, holding: { _ in false }, chain: ["d1", "d2", "d3", "d4"], startKey: "d1")
         let webtoon = opened.webtoon
         try await settle(opened)
         try preload(opened, "d2")
         webtoon.sectionBatchGate = { await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
-        let stuck = Task { await webtoon.appendNextChapter() }
+        // the end of the scroll asks for the next chapter by the normal way (`checkInfiniteLoad`): the batch never comes
+        // back, so its load stays «loading» (SUWA-39 R3-H3)
+        try await scrollsToTheEnd(opened)
         try await waitUntil(seconds: 5) { webtoon.isChangingSections }
         try #require(webtoon.isChangingSections, "the change of the sections did not start")
         webtoon.sectionBatchGate = nil
@@ -807,7 +809,12 @@ extension ImagePipelineSwappingTests {
         try await readsDown(opened, rows: [13])
         let completed = await completedInHistory(opened.ids[2])
         #expect(completed, "d3 not completed: \(journalLines(opened.ids[2], startingWith: "webtoon:"))")
-        _ = stuck
+        // R3-H3: the load that never came back no longer holds the reader: at the end of d3, by the normal way
+        // (`checkInfiniteLoad`, not `appendNextChapter()` by hand), the next chapter comes in
+        try preload(opened, "d4")
+        try await scrollsToTheEnd(opened)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["d3", "d4"] }
+        #expect(webtoon.chapters.map(\.key) == ["d3", "d4"], "the chapters are \(webtoon.chapters.map(\.key))")
         await opened.close()
     }
 
