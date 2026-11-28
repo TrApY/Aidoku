@@ -74,10 +74,36 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// The reader is shown (between viewWillAppear and viewWillDisappear): only then is anything downloaded ahead.
     private var isInFront = true
 
-    // The chapters currently shown in the reader view
-    private var chapters: [AidokuRunner.Chapter] = []
+    // The chapters currently shown in the reader view (readable for the tests)
+    private(set) var chapters: [AidokuRunner.Chapter] = []
     // The pages corresponding to the `chapters` variable
     private var pages: [[Page]] = []
+    /// Tests (SUWA-39): told right after `chapters` and `pages` changed (a chapter put in or trimmed) and before the
+    /// collection applies the batch: for that moment the collection has other sections than the arrays.
+    var onSectionsMutated: (() -> Void)?
+    /// Tests (SUWA-39): says whether the user is touching the content, instead of the scroll view's own state.
+    var isUserTouchingOverride: (() -> Bool)?
+    /// How many changes of the sections (a chapter put in or trimmed, above or below) are going on (SUWA-39 A1). From
+    /// right before `chapters` and `pages` change until the collection has applied the batch and the screen is on the
+    /// anchor again, the collection has other sections than the arrays: nobody moves the anchor, the chapter, the page
+    /// reported or the completion then. A count and not a flag: a chapter in above and one below may overlap.
+    private var sectionChanges = 0
+    var isChangingSections: Bool { sectionChanges > 0 }
+    /// Which stretch of changes of the sections is the current one: a new chapter (`setChapter`) starts another one, and
+    /// the changes of the one before, which may never come back, no longer count (SUWA-39 R2-m2).
+    private var sectionGeneration = 0
+    /// Tests (SUWA-39 R2): awaited right before the collection applies a batch of sections, with the arrays already
+    /// changed; one that never comes back stands for a batch that never ends.
+    var sectionBatchGate: (() async -> Void)?
+    /// Tests (SUWA-39 R2): awaited by `setChapter` before the pages of the new chapter are asked for: until it comes
+    /// back the reader still has the pages of the chapters before.
+    var pagesLoadGate: (() async -> Void)?
+    /// The screen the chapter opened at (or the slider dropped the user at) still has to tell the pages it shows: the
+    /// user has not moved yet (SUWA-39 R2-I1).
+    private var screenReachPending = false
+    /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
+    /// there yet: it is made when they are (SUWA-39 R3-H2).
+    private var infiniteLoadSkipped = false
     private var dictionaryOverlayTapHandler: ((String, String, CGRect, [CGRect]) -> Void)?
     private var dictionaryOverlayInteractionMode: DictionaryOverlayInteractionMode = .none
 
@@ -322,9 +348,15 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     /// The anchor at the middle of the screen now: the item there and where in it (SUWA-19).
     func anchorAtScreen() -> ReadingAnchor? {
+        // the collection's sections are the reader's chapters (not in the middle of a batch: its section 2 would be
+        // another chapter), as anchorTarget asks (SUWA-39 A2)
         guard
+            collectionNode.view.numberOfSections == pages.count,
             let path = getCurrentPagePath(),
+            let sectionPages = pages[safe: path.section],
+            collectionNode.view.numberOfItems(inSection: path.section) == sectionPages.count,
             let chapter = chapters[safe: path.section],
+            sectionHolds(chapterAt: path.section),
             let frame = collectionNode.collectionViewLayout.layoutAttributesForItem(at: path)?.frame,
             let found = ReadingAnchorGeometry.locate(
                 lineY: collectionNode.contentOffset.y + collectionNode.bounds.height / 2,
@@ -346,7 +378,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// The user moved: the anchor is where the middle of the screen is now (nothing there: it stays). Not with the
     /// app out of front (SUWA-19 I7).
     private func writeAnchorFromScreen() {
-        guard delegate?.appActivity.isActive ?? true, let new = anchorAtScreen() else { return }
+        guard !isChangingSections, delegate?.appActivity.isActive ?? true, let new = anchorAtScreen() else { return }
         anchor = new
         anchorIsTheUsers = true
     }
@@ -383,6 +415,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
             let section = chapters.firstIndex(where: { $0.key == anchor.chapterKey }),
             collectionNode.view.numberOfSections == pages.count,
             let sectionPages = pages[safe: section],
+            sectionHolds(chapterAt: section),
             collectionNode.view.numberOfItems(inSection: section) == sectionPages.count,
             anchor.item < sectionPages.count
         else { return nil }
@@ -400,6 +433,54 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
             }
         }
         return (path, anchor.fraction, anchor.screenFraction)
+    }
+
+    /// Whether the pages of the section are the ones of its chapter: while `setChapter` waits for the pages of the new
+    /// chapter, `chapters` has it and `pages` and the collection still have the old ones, so a section of the
+    /// collection read through `chapters` would put the new chapter on the old chapter's geometry (SUWA-39 R2-I2). The
+    /// first image page of the section says whose it is (a transition's `chapterId` is not always the chapter's key).
+    private func sectionHolds(chapterAt section: Int) -> Bool {
+        guard
+            let chapter = chapters[safe: section],
+            let first = pages[safe: section]?.first(where: { $0.type == .imagePage })
+        else { return false }
+        return first.chapterId == chapter.key
+    }
+
+    /// The lowest page of the current chapter that shows on the screen now, whole or in part (SUWA-39 R2-I1); nil if
+    /// none does or the collection is not the reader's chapters (a batch not applied).
+    func lowestVisiblePage() -> Int? {
+        guard
+            !isChangingSections,
+            let chapter,
+            let chapterIndex = chapters.firstIndex(of: chapter),
+            // not while the pages of the chapter are still the old ones (SUWA-39 R3-H2)
+            sectionHolds(chapterAt: chapterIndex),
+            let chapterPages = pages[safe: chapterIndex],
+            collectionNode.view.numberOfSections == pages.count
+        else { return nil }
+        let viewport = CGRect(origin: collectionNode.contentOffset, size: collectionNode.bounds.size)
+        let offset = chapterPages.first?.type != .imagePage ? 0 : 1
+        let attributes = collectionNode.collectionViewLayout.layoutAttributesForElements(in: viewport) ?? []
+        return attributes
+            .filter {
+                $0.indexPath.section == chapterIndex
+                    && chapterPages[safe: $0.indexPath.item]?.type == .imagePage
+                    && $0.frame.intersection(viewport).height > 0
+            }
+            .map { $0.indexPath.item + offset }
+            .max()
+    }
+
+    /// The first thing the user does after the chapter opened or the slider dropped them: the screen they were looking
+    /// at counts (SUWA-39 R2-I1). `force`: right now, whether or not the screen was pending.
+    private func noteScreenReach(force: Bool = false) {
+        guard screenReachPending || force else { return }
+        // nothing to tell yet (the batch is not applied, the pages are not there): the screen is still pending
+        // (SUWA-39 R3-H5)
+        guard let page = lowestVisiblePage() else { return }
+        screenReachPending = false
+        delegate?.webtoonScreenShows(upToPage: page)
     }
 
     /// The page of the anchor, counted as getCurrentPage() counts them, when it is in the current chapter.
@@ -717,6 +798,7 @@ extension ReaderWebtoonViewController {
 
     private func startAutoScroll() {
         guard !isAutoScrolling else { return }
+        noteScreenReach()
 
         isAutoScrolling = true
         resumeAutoScroll()
@@ -794,6 +876,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Scroll View Delegate
 extension ReaderWebtoonViewController {
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        noteScreenReach()
         userIsScrolling = true
         turningPage = false
         super.scrollViewWillBeginDragging(scrollView)
@@ -816,7 +899,10 @@ extension ReaderWebtoonViewController {
         // and the other the old one, which, with the content above changed, is another place (another chapter). That is
         // not the user moving, also during a drag or a deceleration (SUWA-19 revisión, hallazgo 4: pages shrinking
         // above during a deceleration took the reader into the next chapter). The anchor's page is still told
-        let placing = applyingAnchor
+        // A chapter put in or trimmed is the same: until its batch is applied the collection's sections are not the
+        // arrays' (SUWA-39 A1)
+        let changing = isChangingSections
+        let placing = applyingAnchor || changing
             || (collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout)?.isPlacingTheScreen == true
 
         guard
@@ -839,7 +925,7 @@ extension ReaderWebtoonViewController {
         let isAt = anchorOffsetIntoChapter()
 
         // the chapter is the anchor's: only the user moves it, so a layout never changes the chapter (SUWA-19)
-        if infinite, let key = anchor?.chapterKey, let anchorIndex = chapters.firstIndex(where: { $0.key == key }) {
+        if infinite, !changing, let key = anchor?.chapterKey, let anchorIndex = chapters.firstIndex(where: { $0.key == key }) {
             if chapterIndex > 0 && anchorIndex < chapterIndex {
                 movePreviousChapter()
                 needsInfoRefresh = true
@@ -882,7 +968,7 @@ extension ReaderWebtoonViewController {
         // the page is the anchor's: the content moving without the user tells nothing (SUWA-19); with it, where in
         // the page (D12), also when only that changes, but not inside a chapter entered from below (F3, G1: what
         // counts there is the next page)
-        if let page = anchorPage() {
+        if !changing, let page = anchorPage() {
             let position = positionToReport(page: page)
             if pageReports.shouldReport(page) {
                 reportedPosition = position
@@ -897,7 +983,9 @@ extension ReaderWebtoonViewController {
                 delegate?.setCurrentPage(page, position: position)
             }
         }
-        measureAhead()
+        if !changing {
+            measureAhead()
+        }
     }
 
     // disable slider movement while zooming
@@ -1135,6 +1223,16 @@ extension ReaderWebtoonViewController {
 
     // check if at the top or bottom to append the next/prev chapter
     func checkInfiniteLoad() {
+        // the sections are changing: what this looks at (the pages under the screen, the chapter's end) is not there
+        // yet (SUWA-39 A1)
+        guard !isChangingSections else { return }
+        // `setChapter` is waiting for the pages of the new chapter: `chapters` has it, `pages` and the collection still
+        // have the old chapter's, and what they say (its end on screen, its page count) is not the new chapter's
+        // (SUWA-39 R3-H2). It is made again when the pages come.
+        if let chapter, let chapterIndex = chapters.firstIndex(of: chapter), !sectionHolds(chapterAt: chapterIndex) {
+            infiniteLoadSkipped = true
+            return
+        }
         // prepend previous chapter
         if !loadingPrevious {
             let topPath = getCurrentPagePath(pos: .top)
@@ -1163,7 +1261,7 @@ extension ReaderWebtoonViewController {
                 inForeground: UIApplication.shared.applicationState != .background
             )
         {
-            if !journaledEnds.contains(chapter.key) {
+            if delegate?.webtoonDescentAllowsCompletion() ?? true, !journaledEnds.contains(chapter.key) {
                 journaledEnds.insert(chapter.key)
                 CompletionJournal.record(
                     .init(sourceKey: viewModel.manga.sourceKey, mangaKey: viewModel.manga.key, chapterKey: chapter.key),
@@ -1193,6 +1291,88 @@ extension ReaderWebtoonViewController {
                 }
             }
         }
+
+        // a trim left for later (the user was touching when the chapter came in) is done when nothing is loading
+        // (SUWA-39 A3)
+        // (UIKit may still say it is dragging or decelerating when it tells the end of a scroll: `trimPendingSection`
+        // looks again a turn later) (SUWA-39 R2-m1)
+        if !loadingNext, !loadingPrevious, chapters.count > maxRetainedChapters {
+            Task { @MainActor in
+                await trimPendingSection()
+            }
+        }
+    }
+
+    /// The user has a finger on the content, or it is still moving after they let go (SUWA-39 A3).
+    private var isUserTouching: Bool {
+        if let isUserTouchingOverride {
+            return isUserTouchingOverride()
+        }
+        return scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+    }
+
+    /// A change of the sections starts: from now on nobody moves the anchor, the chapter or the page (SUWA-39 A1).
+    private func beginSectionChange() -> Int {
+        sectionChanges += 1
+        return sectionGeneration
+    }
+
+    /// The batch is applied and the screen is on the anchor: the scroll events are the user's again. A change of a
+    /// generation before the current one (a chapter was opened since) no longer counts (SUWA-39 R2-m2).
+    private func endSectionChange(_ generation: Int) {
+        guard generation == sectionGeneration else { return }
+        sectionChanges = max(0, sectionChanges - 1)
+        // the page measured ahead and the decode window were counted on the sections of before
+        measuredAheadFrom = nil
+        // what was left for the end of the change (the chapters after the one that came in, the pages to measure) is
+        // looked at now, if nobody is touching the content (SUWA-39 R2-m3, m6)
+        if sectionChanges == 0, infinite, !isUserTouching {
+            checkInfiniteLoad()
+            measureAhead()
+        }
+    }
+
+    /// Takes the section at `index` out: the arrays first, then the collection's batch. The caller holds the change
+    /// of the sections (`beginSectionChange`).
+    private func trimSection(at index: Int) async {
+        chapters.remove(at: index)
+        pages.remove(at: index)
+        onSectionsMutated?()
+        await sectionBatchGate?()
+        await collectionNode.performBatch(animated: false) {
+            collectionNode.deleteSections(IndexSet(integer: index))
+        }
+        collectionNode.view.layoutIfNeeded()
+    }
+
+    /// Both scroll views on the anchor, after the sections changed (SUWA-39 A1): the layout does it in its own pass;
+    /// this is the one that makes sure, with the batch applied.
+    private func putTheScreenBackOnTheAnchor() {
+        collectionNode.view.layoutIfNeeded()
+        applyAnchor()
+        scrollView.contentOffset = collectionNode.contentOffset
+        zoomView.adjustContentSize()
+    }
+
+    /// The window holds more chapters than it keeps because the user was touching when the trim was due: the one
+    /// farthest from the one being read that is entirely off screen goes now, if nothing is touched or loading.
+    private func trimPendingSection() async {
+        guard
+            !isChangingSections, !isUserTouching, !isZooming, !isSliding,
+            !loadingNext, !loadingPrevious,
+            chapters.count > maxRetainedChapters
+        else { return }
+        let current = chapter.flatMap { chapters.firstIndex(of: $0) } ?? 0
+        let ends = [0, pages.count - 1].sorted { abs($0 - current) > abs($1 - current) }
+        guard let index = ends.first(where: { canTrimSection(at: $0) }) else { return }
+        let generation = beginSectionChange()
+        defer { endSectionChange(generation) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setAnimationDuration(0)
+        await trimSection(at: index)
+        putTheScreenBackOnTheAnchor()
+        CATransaction.commit()
     }
 
     /// What of the chapter is on screen: the page under the bottom edge, the last page visible and whether
@@ -1229,10 +1409,16 @@ extension ReaderWebtoonViewController {
             return
         }
 
-        // wait until zooming and scrolling stops
-        while isZooming || isScrolling {
+        // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
+        while isZooming || isScrolling || isUserTouching || isChangingSections {
             try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
         }
+        // the wait was long: the chapter may be in already, or no longer be the previous one (SUWA-39 R2-m4)
+        guard delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
+        // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
+        let generation = beginSectionChange()
+        defer { endSectionChange(generation) }
 
         var chapterPages = [Page(
             type: .prevInfoPage,
@@ -1251,6 +1437,8 @@ extension ReaderWebtoonViewController {
         }
         chapters.insert(prevChapter, at: 0)
         pages.insert(chapterPages, at: 0)
+        onSectionsMutated?()
+        await sectionBatchGate?()
 
         // disable animations and adjust offset before re-enabling (the layout keeps the anchor: SUWA-19)
         CATransaction.begin()
@@ -1263,18 +1451,14 @@ extension ReaderWebtoonViewController {
         // settle the insert's offset adjustment before the trim changes the content size
         collectionNode.view.layoutIfNeeded()
 
-        // trim the newest section once the window is full
+        // trim the newest section once the window is full, unless the user touches the content right now: it is left
+        // for the next end of a scroll (SUWA-39 A3)
         let trimIndex = pages.count - 1
-        if !loadingNext, canTrimSection(at: trimIndex) {
-            chapters.removeLast()
-            pages.removeLast()
-            await collectionNode.performBatch(animated: false) {
-                collectionNode.deleteSections(IndexSet(integer: trimIndex))
-            }
+        if !loadingNext, !isUserTouching, canTrimSection(at: trimIndex) {
+            await trimSection(at: trimIndex)
         }
 
-        self.scrollView.contentOffset = self.collectionNode.contentOffset
-        self.zoomView.adjustContentSize()
+        putTheScreenBackOnTheAnchor()
         CATransaction.commit()
     }
 
@@ -1289,10 +1473,16 @@ extension ReaderWebtoonViewController {
             return
         }
 
-        // wait until zooming and scrolling stops
-        while isZooming || isScrolling {
+        // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
+        while isZooming || isScrolling || isUserTouching || isChangingSections {
             try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
         }
+        // the wait was long: the chapter may be in already, or no longer be the next one (SUWA-39 R2-m4)
+        guard delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
+        // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
+        let generation = beginSectionChange()
+        defer { endSectionChange(generation) }
 
         var chapterPages = preloadedPages + [Page(
             type: .nextInfoPage,
@@ -1311,6 +1501,8 @@ extension ReaderWebtoonViewController {
         }
         chapters.append(nextChapter)
         pages.append(chapterPages)
+        onSectionsMutated?()
+        await sectionBatchGate?()
 
         // disable animations and adjust offset before re-enabling
         CATransaction.begin()
@@ -1322,17 +1514,14 @@ extension ReaderWebtoonViewController {
 
         collectionNode.view.layoutIfNeeded()
 
-        if !loadingPrevious, canTrimSection(at: 0) {
-            // the anchor is by chapter: its section index changing moves nothing (SUWA-19)
-            chapters.removeFirst()
-            pages.removeFirst()
-            await collectionNode.performBatch(animated: false) {
-                collectionNode.deleteSections(IndexSet(integer: 0))
-            }
+        // the user touching the content right now: the trim is left for the next end of a scroll (SUWA-39 A3)
+        if !loadingPrevious, !isUserTouching, canTrimSection(at: 0) {
+            // the anchor is by chapter: its section index changing moves nothing (SUWA-19), and nobody moves it
+            // while the batch is not applied (SUWA-39 A1)
+            await trimSection(at: 0)
         }
 
-        scrollView.contentOffset = self.collectionNode.contentOffset
-        zoomView.adjustContentSize()
+        putTheScreenBackOnTheAnchor()
         CATransaction.commit()
     }
 
@@ -1439,6 +1628,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
     func moveLeft() {
+        noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
             y: max(
@@ -1455,6 +1645,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func moveRight() {
+        noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
             y: min(
@@ -1516,6 +1707,8 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         isSliding = false
         writeAnchorFromScreen()
         scrollViewDidScroll(collectionNode.view)
+        // what shows where the slider dropped the user counts as reached (SUWA-39 R2-I1)
+        noteScreenReach(force: true)
     }
 
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
@@ -1532,6 +1725,15 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         measureWantedIDs.set([])
         // and the data of its pages coming (SUWA-29 F1): the next chapter's pages may never come to take their place
         stopDownloadingAhead()
+        // a change of the sections that was going on (a batch that does not come back) is of the chapters before: the
+        // ones that count now start from here (SUWA-39 R2-m2)
+        sectionGeneration += 1
+        sectionChanges = 0
+        // the loads of the chapters before that never came back no longer hold the reader (SUWA-39 R3-H3)
+        loadingNext = false
+        loadingPrevious = false
+        screenReachPending = false
+        infiniteLoadSkipped = false
         self.chapter = chapter
         // a new chapter: its first page is reported even if it has the number the last one had
         pageReports.reset()
@@ -1546,6 +1748,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         chapters = [chapter]
 
         Task {
+            await pagesLoadGate?()
             await viewModel.loadPages(chapter: chapter)
             delegate?.setPages(viewModel.pages)
             if viewModel.pages.isEmpty {
@@ -1596,6 +1799,15 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             scrollView.contentOffset = collectionNode.contentOffset
             if openingFraction != nil {
                 applyAnchor()
+            }
+            // the screen it opened at is the one the user was looking at until they move: its pages count (SUWA-39 R2-I1)
+            screenReachPending = true
+            // the check of the end that the old pages made impossible is made now (SUWA-39 R3-H2)
+            if infiniteLoadSkipped {
+                infiniteLoadSkipped = false
+                if infinite, !isChangingSections, !isUserTouching {
+                    checkInfiniteLoad()
+                }
             }
         }
     }

@@ -83,14 +83,22 @@ extension ImagePipelineSwappingTests {
 
     /// Chapter 2's pages are tall (300×900 and 300×860: about 1200 pt on screen, the provisional height is ~577);
     /// chapter 1's are short (300×100: ~134 pt), so they shrink when they come (by more than a screen, three of them).
-    private static func pages(sourceKey: String, chapterKey: String, in directory: URL) throws -> [Aidoku.Page] {
+    /// SUWA-39 R2: `count` pages, of the size `size` says (nil: as above).
+    private static func pages(
+        sourceKey: String,
+        chapterKey: String,
+        in directory: URL,
+        count: Int = pageCount,
+        size customSize: (@Sendable (String, Int) -> CGSize)? = nil
+    ) throws -> [Aidoku.Page] {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         var pages: [Aidoku.Page] = []
-        for index in 0..<pageCount {
-            let size = CGSize(width: 300, height: chapterKey == "c1" ? 100 : (index % 2 == 0 ? 900 : 860))
+        for index in 0..<count {
+            let size = customSize?(chapterKey, index)
+                ?? CGSize(width: 300, height: chapterKey == "c1" ? 100 : (index % 2 == 0 ? 900 : 860))
             let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
-                UIColor(hue: CGFloat(index) / CGFloat(pageCount), saturation: 0.6, brightness: 0.9, alpha: 1).setFill()
+                UIColor(hue: CGFloat(index % 12) / 12, saturation: 0.6, brightness: 0.9, alpha: 1).setFill()
                 context.fill(CGRect(origin: .zero, size: size))
             }
             let url = directory.appendingPathComponent("\(chapterKey)-\(index).png")
@@ -111,6 +119,12 @@ extension ImagePipelineSwappingTests {
         let modeKey: String
         let pipeline: ImagePipeline
         let loader: HeldImageLoader
+        /// The manga's chapters, oldest first, as the reader has them (SUWA-39).
+        let chain: [AidokuRunner.Chapter]
+        let sourceKey: String
+        /// How many pages each chapter has and the size of them (nil: the default ones) (SUWA-39 R2).
+        var pageCount = ReaderWebtoonAnchorLayoutTests.pageCount
+        var pageSize: (@Sendable (String, Int) -> CGSize)?
 
         func close() async {
             window.isHidden = true
@@ -132,7 +146,8 @@ extension ImagePipelineSwappingTests {
         /// Where the anchor's point is on the screen against where it should be (0: in its place).
         func distanceFromTheAnchor() throws -> CGFloat {
             let anchor = try #require(webtoon.anchor, "no anchor")
-            let section = sections == 2 && anchor.chapterKey == "c2" ? 1 : 0
+            // the section of the anchor's chapter in the reader's own list (with two chapters, c1 above c2)
+            let section = webtoon.chapters.firstIndex { $0.key == anchor.chapterKey } ?? 0
             let frame = try frame(row: anchor.item, section: section)
             let point = frame.minY + frame.height * anchor.fraction - webtoon.collectionNode.contentOffset.y
             return point - anchor.screenFraction * webtoon.collectionNode.bounds.height
@@ -145,21 +160,35 @@ extension ImagePipelineSwappingTests {
     }
 
     /// Opens chapter 2 ("c2", with "c1" before it) at `startPage`; the pages whose file name `holding` says wait.
-    private func open(mangaKey: String, startPage: Int, holding: @escaping @Sendable (String) -> Bool) async throws -> Opened {
-        let previous = AidokuRunner.Chapter(key: "c1", chapterNumber: 1)
-        let chapter = AidokuRunner.Chapter(key: "c2", chapterNumber: 2)
-        let manga = AidokuRunner.Manga(sourceKey: "lectoranclalayout", key: mangaKey, title: "Webtoon", chapters: [chapter, previous])
-        let ids = [previous, chapter].map { ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: $0.key) }
+    /// SUWA-39: `chain` (oldest first) and `startKey` open another chapter of a longer manga (its pages all tall).
+    private func open(
+        mangaKey: String,
+        startPage: Int,
+        holding: @escaping @Sendable (String) -> Bool,
+        chain keys: [String] = ["c1", "c2"],
+        startKey: String = "c2",
+        windowSize: CGSize = CGSize(width: 402, height: 874),
+        pageCount: Int = ReaderWebtoonAnchorLayoutTests.pageCount,
+        pageSize: (@Sendable (String, Int) -> CGSize)? = nil
+    ) async throws -> Opened {
+        let chain = keys.enumerated().map { AidokuRunner.Chapter(key: $0.element, chapterNumber: Float($0.offset + 1)) }
+        let startIndex = try #require(keys.firstIndex(of: startKey))
+        let chapter = chain[startIndex]
+        let previous = chain[safe: startIndex - 1]
+        let manga = AidokuRunner.Manga(sourceKey: "lectoranclalayout", key: mangaKey, title: "Webtoon", chapters: Array(chain.reversed()))
+        let ids = chain.map { ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: $0.key) }
         for id in ids {
             await removeTestHistory(id)
         }
-        await DataRepositories.shared.history.savePage(PageSave(chapter: ids[1], page: startPage, totalPages: Self.pageCount))
+        await DataRepositories.shared.history.savePage(PageSave(chapter: ids[startIndex], page: startPage, totalPages: pageCount))
         let modeKey = "Reader.readingMode.\(manga.identifier)"
         UserDefaults.standard.set("webtoon", forKey: modeKey)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anclalayout-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let pages = try Self.pages(sourceKey: manga.sourceKey, chapterKey: chapter.key, in: directory)
-        let previousPages = try Self.pages(sourceKey: manga.sourceKey, chapterKey: previous.key, in: directory)
+        let pages = try Self.pages(sourceKey: manga.sourceKey, chapterKey: chapter.key, in: directory, count: pageCount, size: pageSize)
+        let previousPages = try previous.map {
+            try Self.pages(sourceKey: manga.sourceKey, chapterKey: $0.key, in: directory, count: pageCount, size: pageSize)
+        } ?? []
 
         let pipeline = ImagePipeline.shared
         let loader = HeldImageLoader { path in holding((path as NSString).lastPathComponent) }
@@ -173,7 +202,7 @@ extension ImagePipelineSwappingTests {
         reader.appActivity = ReaderAppActivity(center: center, active: true)
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.frame = CGRect(origin: .zero, size: windowSize)
         window.rootViewController = reader
         window.makeKeyAndVisible()
         try await Task.sleep(for: .seconds(1))
@@ -187,7 +216,7 @@ extension ImagePipelineSwappingTests {
         webtoon.viewModel.preloadedPages = previousPages
         return Opened(
             reader: reader, webtoon: webtoon, ids: ids, window: window, center: center, directory: directory, modeKey: modeKey,
-            pipeline: pipeline, loader: loader
+            pipeline: pipeline, loader: loader, chain: chain, sourceKey: manga.sourceKey, pageCount: pageCount, pageSize: pageSize
         )
     }
 
@@ -471,6 +500,658 @@ extension ImagePipelineSwappingTests {
         let previous = await storedProgress(opened.ids[0])
         #expect(previous.progress == nil, "chapter 1 saved at page \(String(describing: previous.progress)): it was only peeked at from below")
         #expect(previous.completed == false, "chapter 1 completed: it was only peeked at from below")
+        await opened.close()
+    }
+
+    // MARK: - SUWA-39 A: the screen while a chapter is put in or trimmed
+
+    /// Chapters d1...d5 of a manga, all tall (each one is several screens), opened at `start`.
+    private static let chain = ["d1", "d2", "d3", "d4", "d5"]
+
+    /// Nobody is dragging: the flags of the last scroll are cleared (a layout's own scroll sets «scrolling»).
+    private func settle(_ opened: Opened) async throws {
+        opened.webtoon.scrollViewWillBeginDragging(opened.webtoon.scrollView)
+        opened.webtoon.scrollViewDidEndDragging(opened.webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// The next chapter the reader will be asked for: its pages are there when `appendNextChapter`/`prependPreviousChapter` ask.
+    private func preload(_ opened: Opened, _ key: String) throws {
+        let chapter = try #require(opened.chain.first { $0.key == key })
+        opened.webtoon.viewModel.preloadedPages = try Self.pages(
+            sourceKey: opened.sourceKey, chapterKey: key, in: opened.directory, count: opened.pageCount, size: opened.pageSize
+        )
+        opened.webtoon.viewModel.preloadedChapter = chapter
+    }
+
+    /// The user drags until the middle of the screen is at `row` of the chapter `key` (already put in), and lets go.
+    private func readInto(_ opened: Opened, _ key: String, row: Int) async throws {
+        let section = try #require(opened.webtoon.chapters.firstIndex { $0.key == key }, "\(key) is not in the reader")
+        try userScrolls(opened, toRow: row, section: section, at: 0.5)
+        try await Task.sleep(for: .milliseconds(800))
+        try #require(opened.reader.chapter.key == key, "the reader is in \(opened.reader.chapter.key), not in \(key)")
+        try await settle(opened)
+    }
+
+    /// Reading chapter d3 of [d1, d2, d3] (the ones above and the one being read are taller than the screen),
+    /// d4 is next: appending it takes the window over its limit and trims d1.
+    private func readingTheThirdOfThree(_ mangaKey: String, preloadingTheNext: Bool = true) async throws -> Opened {
+        let opened = try await open(mangaKey: mangaKey, startPage: 6, holding: { _ in false }, chain: Self.chain, startKey: "d1")
+        for key in ["d2", "d3"] {
+            try await settle(opened)
+            try preload(opened, key)
+            await opened.webtoon.appendNextChapter()
+            try await readInto(opened, key, row: 3)
+        }
+        try #require(opened.webtoon.chapters.map(\.key) == ["d1", "d2", "d3"], "\(opened.webtoon.chapters.map(\.key))")
+        if preloadingTheNext {
+            try preload(opened, "d4")
+        }
+        return opened
+    }
+
+    /// Reading chapter d2 of [d2, d3, d4] (d1 is next up): putting d1 in above takes the window over its limit and trims d4.
+    private func readingTheFirstOfThree(_ mangaKey: String) async throws -> Opened {
+        let opened = try await open(mangaKey: mangaKey, startPage: 6, holding: { _ in false }, chain: Self.chain, startKey: "d4")
+        for key in ["d3", "d2"] {
+            try await settle(opened)
+            try preload(opened, key)
+            await opened.webtoon.prependPreviousChapter()
+            try await readInto(opened, key, row: 8)
+        }
+        try #require(opened.webtoon.chapters.map(\.key) == ["d2", "d3", "d4"], "\(opened.webtoon.chapters.map(\.key))")
+        try preload(opened, "d1")
+        return opened
+    }
+
+    /// The user drags a little, in the middle of a change of sections.
+    private func userDrags(_ opened: Opened) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(CGPoint(x: 0, y: webtoon.scrollView.contentOffset.y + 30), animated: false)
+    }
+
+    /// A page of a chapter above the screen changes its height (another ratio), in the middle of a change of sections.
+    /// False if there was no such page.
+    private func aPageAboveChangesItsHeight(_ opened: Opened) -> Bool {
+        let webtoon = opened.webtoon
+        guard
+            let node = webtoon.collectionNode.nodeForItem(at: IndexPath(item: 2, section: 1)) as? ReaderWebtoonPageNode,
+            case let before = webtoon.collectionNode.view.contentSize.height
+        else { return false }
+        node.ratio = (node.ratio ?? 1.5) * 0.4
+        webtoon.collectionNode.collectionViewLayout.invalidateLayout()
+        webtoon.collectionNode.view.layoutIfNeeded()
+        return webtoon.collectionNode.view.contentSize.height < before - 100
+    }
+
+    /// After the change: the reader still reads what it read, and the screen is where it was.
+    private func expectStill(_ opened: Opened, readingKey: String, readingItem: Int, sections: [String], _ what: String) throws {
+        let webtoon = opened.webtoon
+        #expect(webtoon.anchor?.item == readingItem, "\(what): the anchor is at item \(String(describing: webtoon.anchor?.item)), not \(readingItem)")
+        #expect(webtoon.chapters.map(\.key) == sections, "\(what): the chapters are \(webtoon.chapters.map(\.key))")
+        #expect(opened.sections == sections.count, "\(what): the collection has \(opened.sections) sections")
+        #expect(opened.reader.chapter.key == readingKey, "\(what): the chapter is \(opened.reader.chapter.key)")
+        #expect(webtoon.anchor?.chapterKey == readingKey, "\(what): the anchor is \(String(describing: webtoon.anchor))")
+        if let distance = try? opened.distanceFromTheAnchor() {
+            #expect(abs(distance) <= 1, "\(what): the anchor's point is \(distance) pt from its place")
+        } else {
+            Issue.record("\(what): no anchor to measure from")
+        }
+        #expect(opened.scrollViewsAgree, "\(what): the two scroll views have other offsets")
+    }
+
+    /// A·1 (i): the user drags while the first chapter is trimmed (the arrays have 3 chapters, the collection 4): the
+    /// anchor, the chapter and the screen stay where they were.
+    @Test func aDragWhileTheFirstChapterIsTrimmedKeepsTheAnchorAndTheChapter() async throws {
+        let opened = try await readingTheThirdOfThree("recortearrastre")
+        let webtoon = opened.webtoon
+        let item = try #require(webtoon.anchor?.item)
+        webtoon.onSectionsMutated = { self.userDrags(opened) }
+        await webtoon.appendNextChapter()
+        webtoon.onSectionsMutated = nil
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .seconds(1))
+        try expectStill(opened, readingKey: "d3", readingItem: item, sections: ["d2", "d3", "d4"], "drag")
+        await opened.close()
+    }
+
+    /// A·1 (ii): a page above the screen changes its height in the same moment.
+    @Test func aPageAboveChangingItsHeightWhileTheFirstChapterIsTrimmedKeepsTheAnchor() async throws {
+        let opened = try await readingTheThirdOfThree("recortealto")
+        let webtoon = opened.webtoon
+        let item = try #require(webtoon.anchor?.item)
+        var changes = 0
+        webtoon.onSectionsMutated = {
+            if self.aPageAboveChangesItsHeight(opened) {
+                changes += 1
+            }
+        }
+        await webtoon.appendNextChapter()
+        webtoon.onSectionsMutated = nil
+        try await Task.sleep(for: .seconds(1))
+        #expect(changes > 0, "no page above changed its height")
+        try expectStill(opened, readingKey: "d3", readingItem: item, sections: ["d2", "d3", "d4"], "height")
+        await opened.close()
+    }
+
+    /// A·1 (iii): the same putting a chapter in above and trimming the last one.
+    @Test func aDragWhileTheLastChapterIsTrimmedKeepsTheAnchorAndTheChapter() async throws {
+        let opened = try await readingTheFirstOfThree("recortarprepend")
+        let webtoon = opened.webtoon
+        let item = try #require(webtoon.anchor?.item)
+        webtoon.onSectionsMutated = { self.userDrags(opened) }
+        await webtoon.prependPreviousChapter()
+        webtoon.onSectionsMutated = nil
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .seconds(1))
+        try expectStill(opened, readingKey: "d2", readingItem: item, sections: ["d1", "d2", "d3"], "prepend drag")
+        await opened.close()
+    }
+
+    /// A·3: the user touches the content right before the trim: it is not done (the screen would move under their
+    /// finger); when they let go, the next end of a scroll trims it.
+    @Test func theTrimWaitsWhileTheUserIsTouchingAndIsDoneAfterwards() async throws {
+        let opened = try await readingTheThirdOfThree("recortetocando")
+        let webtoon = opened.webtoon
+        let item = try #require(webtoon.anchor?.item)
+        var touching = false
+        webtoon.isUserTouchingOverride = { touching }
+        // the user puts a finger down once the new chapter is in
+        webtoon.onSectionsMutated = { touching = true }
+        await webtoon.appendNextChapter()
+        webtoon.onSectionsMutated = nil
+        try await Task.sleep(for: .milliseconds(500))
+        try expectStill(opened, readingKey: "d3", readingItem: item, sections: ["d1", "d2", "d3", "d4"], "touching")
+        // lets go: the end of the scroll takes the trim that was left
+        touching = false
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await waitUntil { webtoon.chapters.count == 3 }
+        try expectStill(opened, readingKey: "d3", readingItem: item, sections: ["d2", "d3", "d4"], "after letting go")
+        await opened.close()
+    }
+
+    // MARK: - SUWA-39 ronda 2
+
+    /// A gate the test opens (a held `pagesLoadGate`).
+    private actor Gate {
+        private var isOpen = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            isOpen = true
+            let continuations = waiting
+            waiting = []
+            for continuation in continuations {
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Whether the chapter is completed in the history, waiting up to `seconds` for it to be saved.
+    private func completedInHistory(_ id: ChapterIdentifier, seconds: Double = 5) async -> Bool {
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .milliseconds(Int(seconds * 1000)) {
+            if await storedProgress(id).completed { return true }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return false
+    }
+
+    /// The lines of the journal for the chapter that start with `prefix` (the reader's own notes).
+    private func journalLines(_ id: ChapterIdentifier, startingWith prefix: String) -> [String] {
+        CompletionJournal.lines().compactMap { line in
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 5, fields[1] == id.sourceKey, fields[2] == id.mangaKey, fields[3] == id.chapterKey, fields[4].hasPrefix(prefix) else {
+                return nil
+            }
+            return fields[4]
+        }
+    }
+
+    /// The user reads down: a drag at a time, each one to the page `rows` says (in order), in `section`.
+    private func readsDown(_ opened: Opened, rows: [Int], section: Int = 0) async throws {
+        for row in rows {
+            try userScrolls(opened, toRow: row, section: section, at: 0.5)
+            try await Task.sleep(for: .milliseconds(120))
+        }
+    }
+
+    /// R2-I1: pages of about 150 pt on an iPad's screen (1024 high): opened at page 1, the page the first drag tells is
+    /// the one in the middle of the screen, about the fifth. That is not a jump: the screen it opened at showed them.
+    /// Reading down with real drags to the final transition completes the chapter.
+    @Test(.timeLimit(.minutes(2))) func goingDownShortPagesOnAnIPadScreenCompletesTheChapter() async throws {
+        let opened = try await open(
+            mangaKey: "paginascortas", startPage: 1, holding: { _ in false }, chain: ["e1"], startKey: "e1",
+            windowSize: CGSize(width: 768, height: 1024), pageCount: 30, pageSize: { _, _ in CGSize(width: 768, height: 150) }
+        )
+        let chapterId = opened.ids[0]
+        // short pages: seven of them, about, fit in the screen it opened at
+        let seventh = try opened.frame(row: 7, section: 0)
+        let screenHeight = opened.webtoon.collectionNode.bounds.height
+        try #require(
+            seventh.height < 200 && seventh.minY - opened.webtoon.collectionNode.contentOffset.y < screenHeight,
+            "the pages are not short: \(seventh), the screen is \(screenHeight) high"
+        )
+        try await readsDown(opened, rows: Array(5...30))
+        try await readsDown(opened, rows: [31])
+        let completed = await completedInHistory(chapterId)
+        let refusals = journalLines(chapterId, startingWith: "webtoon: no completa")
+        #expect(completed, "not completed; the journal says \(refusals); at page \(opened.reader.currentPage)")
+        #expect(refusals.isEmpty, "\(refusals)")
+        await opened.close()
+    }
+
+    /// R2-I2: `setChapter` puts the new chapter in `chapters` at once and the old pages stay until the new ones come
+    /// (seconds, with a WebView). A drag in that time must not anchor the new chapter on the old chapter's pages: no
+    /// anchor, no page reported for the new chapter, and its descent goes on when the pages come.
+    @Test(.timeLimit(.minutes(2))) func aDragWhileTheNewChapterLoadsDoesNotAnchorItOnTheOldPages() async throws {
+        let opened = try await open(mangaKey: "cargandoarrastre", startPage: 6, holding: { _ in false }, chain: ["d1", "d2"], startKey: "d1")
+        let webtoon = opened.webtoon
+        try await settle(opened)
+        try preload(opened, "d2")
+        let gate = Gate()
+        webtoon.pagesLoadGate = { await gate.wait() }
+        let next = try #require(opened.chain.first { $0.key == "d2" })
+        opened.reader.setChapter(next)
+        opened.reader.loadCurrentChapter()
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(webtoon.chapters.map(\.key) == ["d2"], "\(webtoon.chapters.map(\.key))")
+        try #require(opened.sections == 1, "the collection has \(opened.sections) sections")
+        // the user drags on the old pages
+        try userScrolls(opened, toRow: 8, section: 0, at: 0.5)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(webtoon.anchor == nil, "anchored on the old pages: \(String(describing: webtoon.anchor))")
+        #expect(opened.reader.currentPage < 1, "the new chapter was told at page \(opened.reader.currentPage)")
+        await gate.open()
+        webtoon.pagesLoadGate = nil
+        try await waitUntil { webtoon.anchor?.chapterKey == "d2" }
+        try #require(webtoon.anchor?.chapterKey == "d2", "d2 did not open: \(String(describing: webtoon.anchor))")
+        // its descent goes on: reading it down to the end completes it
+        try await readsDown(opened, rows: Array(2...12))
+        try await readsDown(opened, rows: [13])
+        let completed = await completedInHistory(opened.ids[1])
+        #expect(completed, "d2 not completed: \(journalLines(opened.ids[1], startingWith: "webtoon:"))")
+        await opened.close()
+    }
+
+    /// R2-m2: a batch that never comes back (the chapter in, the collection not told) must not freeze the reader for
+    /// good: opening another chapter starts from nothing, and its pages are told and it is completed.
+    @Test(.timeLimit(.minutes(2))) func aBatchThatNeverComesBackDoesNotFreezeTheNextChapter() async throws {
+        let opened = try await open(mangaKey: "lotecolgado", startPage: 6, holding: { _ in false }, chain: ["d1", "d2", "d3", "d4"], startKey: "d1")
+        let webtoon = opened.webtoon
+        try await settle(opened)
+        try preload(opened, "d2")
+        webtoon.sectionBatchGate = { await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
+        // the end of the scroll asks for the next chapter by the normal way (`checkInfiniteLoad`): the batch never comes
+        // back, so its load stays «loading» (SUWA-39 R3-H3)
+        try await scrollsToTheEnd(opened)
+        try await waitUntil(seconds: 5) { webtoon.isChangingSections }
+        try #require(webtoon.isChangingSections, "the change of the sections did not start")
+        webtoon.sectionBatchGate = nil
+        // another chapter is opened
+        try preload(opened, "d3")
+        let third = try #require(opened.chain.first { $0.key == "d3" })
+        opened.reader.setChapter(third)
+        opened.reader.loadCurrentChapter()
+        try await waitUntil { webtoon.anchor?.chapterKey == "d3" }
+        try #require(webtoon.anchor?.chapterKey == "d3", "d3 did not open: \(String(describing: webtoon.anchor))")
+        #expect(!webtoon.isChangingSections, "the change that never came back still holds the reader")
+        try await readsDown(opened, rows: [2, 3])
+        #expect(opened.reader.currentPage == 3, "the new chapter is at page \(opened.reader.currentPage)")
+        try await readsDown(opened, rows: Array(4...12))
+        try await readsDown(opened, rows: [13])
+        let completed = await completedInHistory(opened.ids[2])
+        #expect(completed, "d3 not completed: \(journalLines(opened.ids[2], startingWith: "webtoon:"))")
+        // R3-H3: the load that never came back no longer holds the reader: at the end of d3, by the normal way
+        // (`checkInfiniteLoad`, not `appendNextChapter()` by hand), the next chapter comes in
+        try preload(opened, "d4")
+        try await scrollsToTheEnd(opened)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["d3", "d4"] }
+        #expect(webtoon.chapters.map(\.key) == ["d3", "d4"], "the chapters are \(webtoon.chapters.map(\.key))")
+        await opened.close()
+    }
+
+    /// The user drags to the very end: the bottom of the screen at the end of the content, the final transition entirely
+    /// on screen and the middle of the screen still on the last page. That is the reader's own completion
+    /// (`checkInfiniteLoad`), not a page report.
+    /// The pages on screen are those of the new offset when the drag ends (it takes the collection a moment, as it does
+    /// the real drag: its end is after many frames).
+    private func scrollsToTheEnd(_ opened: Opened) async throws {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(
+            CGPoint(x: 0, y: webtoon.collectionNode.view.contentSize.height - webtoon.collectionNode.bounds.height),
+            animated: false
+        )
+        try await Task.sleep(for: .milliseconds(500))
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// R2 limpieza / T2: the user jumps down without the slider (2 → 11 of 12) and goes on to the very end, where the
+    /// reader sees the final transition by itself (`checkInfiniteLoad`, not a page report): the chapter is not
+    /// completed, the journal says why (once) and, with a refusal, does not note «webtoon: transición final» before it.
+    @Test(.timeLimit(.minutes(2))) func aJumpWithoutTheSliderThenTheFinalTransitionDoesNotCompleteNorNoteTheEnd() async throws {
+        let opened = try await open(mangaKey: "saltofinal", startPage: 2, holding: { _ in false }, chain: ["f1"], startKey: "f1")
+        let chapterId = opened.ids[0]
+        let webtoon = opened.webtoon
+        try await readsDown(opened, rows: [11, 12])
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        // the moment is the one: the final transition whole on screen, the page reported the last one (not the transition)
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(
+            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            "the final transition is not whole on screen: \(transition) in \(viewport)"
+        )
+        try #require(opened.reader.currentPage == 12, "the reader is at page \(opened.reader.currentPage)")
+        #expect(await storedProgress(chapterId).completed == false, "completed after a jump from page 2 to 11")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa") == ["webtoon: no completa, salto 2→11"])
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted before the refusal")
+        await opened.close()
+    }
+
+    /// T1: while the sections change the collection has other sections than the arrays: what `checkInfiniteLoad` reads
+    /// from them (a transition fully on screen at the end of the chapters) is not the reader's. In the middle of the
+    /// trim of the first chapter, with the collection's last transition of d3 on screen and the reader moved on to d4
+    /// (the iPad's «página visible 0 de 32»), the end of a scroll completes nothing and notes nothing.
+    @Test(.timeLimit(.minutes(2))) func theEndOfAScrollInTheMiddleOfAChangeOfSectionsNeitherCompletesNorNotesTheEnd() async throws {
+        let opened = try await readingTheThirdOfThree("finencambio", preloadingTheNext: false)
+        let webtoon = opened.webtoon
+        // the user goes to d3's final transition, whole on screen (there is no d4 yet: it is not asked for)
+        let lastItem = webtoon.collectionNode.numberOfItems(inSection: 2) - 1
+        try userScrolls(opened, toRow: lastItem, section: 2, at: 0.5)
+        try await Task.sleep(for: .seconds(1))
+        try #require(opened.reader.chapter.key == "d3")
+        try await settle(opened)
+        try preload(opened, "d4")
+        let d4 = opened.ids[3]
+        var calls = 0
+        var armed = false
+        webtoon.onSectionsMutated = {
+            calls += 1
+            // the second one is the trim: the arrays are [d2, d3, d4] and the collection [d1, d2, d3, d4]
+            guard calls == 2 else { return }
+            webtoon.moveNextChapter()
+            // d4 has been gone down (its pages told one after the other): the reader would complete it
+            for page in 1...opened.pageCount {
+                opened.reader.setCurrentPage(page, position: nil)
+            }
+            let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+            let transition = try? opened.frame(row: lastItem, section: 2)
+            armed = webtoon.chapters.map(\.key) == ["d2", "d3", "d4"] && opened.sections == 4 && webtoon.chapter?.key == "d4"
+                && transition.map { $0.minY >= viewport.minY - 1 && $0.maxY <= viewport.maxY + 1 } == true
+            webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        }
+        await webtoon.appendNextChapter()
+        webtoon.onSectionsMutated = nil
+        try await Task.sleep(for: .seconds(2))
+        #expect(armed, "the moment was not the one: chapters \(webtoon.chapters.map(\.key)), sections \(opened.sections)")
+        #expect(journalLines(d4, startingWith: "webtoon: transición final").isEmpty, "the end was noted in the middle of the change")
+        #expect(await storedProgress(d4).completed == false, "completed in the middle of the change")
+        await opened.close()
+    }
+
+    /// T3: the slider from one end of the chapter to the other, through the slider's own handlers (not `sliderJump` by
+    /// hand): letting go of it is deliberate, so from there going down to the final transition completes the chapter.
+    @Test(.timeLimit(.minutes(2))) func theSliderFromEndToEndAndGoingDownCompletes() async throws {
+        let opened = try await open(mangaKey: "barrapuntaapunta", startPage: 1, holding: { _ in false }, chain: ["g1"], startKey: "g1")
+        let chapterId = opened.ids[0]
+        let slider = opened.reader.pageSlider
+        slider.currentValue = 0.92
+        opened.reader.sliderMoved(slider)
+        opened.reader.sliderStopped(slider)
+        try await Task.sleep(for: .seconds(1))
+        let page = opened.reader.currentPage
+        try #require(page >= 10, "the slider dropped the user at page \(page)")
+        try await readsDown(opened, rows: Array((page + 1)...12))
+        try await readsDown(opened, rows: [13])
+        let completed = await completedInHistory(chapterId)
+        #expect(completed, "not completed after the slider: \(journalLines(chapterId, startingWith: "webtoon:"))")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa").isEmpty)
+        await opened.close()
+    }
+
+    /// T5: the user touches the content while the previous chapter comes in above: the last chapter is not trimmed
+    /// (the screen would move under the finger); at the end of the next scroll it is.
+    @Test(.timeLimit(.minutes(2))) func thePrependWaitsWhileTheUserIsTouchingAndTrimsAfterwards() async throws {
+        let opened = try await readingTheFirstOfThree("recortetocandoprepend")
+        let webtoon = opened.webtoon
+        let item = try #require(webtoon.anchor?.item)
+        var touching = false
+        webtoon.isUserTouchingOverride = { touching }
+        // the user puts a finger down once the previous chapter is in
+        webtoon.onSectionsMutated = { touching = true }
+        await webtoon.prependPreviousChapter()
+        webtoon.onSectionsMutated = nil
+        try await Task.sleep(for: .milliseconds(500))
+        try expectStill(opened, readingKey: "d2", readingItem: item, sections: ["d1", "d2", "d3", "d4"], "touching")
+        touching = false
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await waitUntil { webtoon.chapters.count == 3 }
+        try expectStill(opened, readingKey: "d2", readingItem: item, sections: ["d1", "d2", "d3"], "after letting go")
+        await opened.close()
+    }
+
+
+    // MARK: - SUWA-39 ronda 3
+
+    /// R3-H1: a chapter of `pageCount` pages of `pageHeight` pt on an iPad's screen (`window`), opened at `startPage`:
+    /// the pages from there to the last one all show on the screen it opened at (the final transition is a square as wide
+    /// as the screen, so it shows whole only when `transitionWhole`).
+    private func aShortChapterOnAnIPad(
+        _ mangaKey: String,
+        pageCount: Int,
+        startPage: Int,
+        window: CGSize = CGSize(width: 768, height: 1024),
+        pageHeight: CGFloat = 150,
+        transitionWhole: Bool = false
+    ) async throws -> Opened {
+        let opened = try await open(
+            mangaKey: mangaKey, startPage: startPage, holding: { _ in false }, chain: ["h1"], startKey: "h1",
+            windowSize: window, pageCount: pageCount, pageSize: { _, _ in CGSize(width: window.width, height: pageHeight) }
+        )
+        let webtoon = opened.webtoon
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(webtoon.lowestVisiblePage() == pageCount, "the opening screen shows down to page \(String(describing: webtoon.lowestVisiblePage())), not \(pageCount): \(viewport)")
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        if transitionWhole {
+            try #require(
+                transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+                "the final transition is not whole on the opening screen: \(transition) in \(viewport)"
+            )
+        } else {
+            try #require(transition.maxY > viewport.maxY + 1, "the final transition is whole on the opening screen: \(transition) in \(viewport)")
+        }
+        try #require(opened.reader.currentPage == startPage, "opened at page \(opened.reader.currentPage), not at \(startPage)")
+        return opened
+    }
+
+    /// The user puts a finger on the content and lets go (the chapter fits in the screen: there is nothing to move).
+    private func touchesAndLetsGo(_ opened: Opened) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// R3-H1 (i): 5 pages of 150 pt on an iPad, opened at the first: the screen shows all of them. The user drags up to
+    /// the end in one go (the final transition whole, the middle of the screen in it) and lets go: the screen it opened
+    /// at does not complete the chapter. The last page and the one before it only count with a real page report going
+    /// down.
+    @Test(.timeLimit(.minutes(2))) func aShortChapterWhoseEndShowsWhenItOpensIsNotCompletedByTheFirstTouch() async throws {
+        let opened = try await aShortChapterOnAnIPad("cortoabrir", pageCount: 5, startPage: 1)
+        let chapterId = opened.ids[0]
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by the screen it opened at; the journal says \(notes); at page \(opened.reader.currentPage)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// R3-H1 (ii), protector (born green): the same chapter read down for real, page after page, to the transition:
+    /// completed.
+    @Test(.timeLimit(.minutes(2))) func goingDownTheShortChapterForRealToItsTransitionCompletes() async throws {
+        let opened = try await aShortChapterOnAnIPad("cortobajar", pageCount: 5, startPage: 1)
+        let chapterId = opened.ids[0]
+        try await readsDown(opened, rows: [2, 3, 4, 5])
+        try await readsDown(opened, rows: [6])
+        let completed = await completedInHistory(chapterId)
+        let refusals = journalLines(chapterId, startingWith: "webtoon: no completa")
+        #expect(completed, "not completed; the journal says \(refusals); at page \(opened.reader.currentPage)")
+        #expect(refusals.isEmpty, "\(refusals)")
+        await opened.close()
+    }
+
+    /// R3-H1 (iii): reopened at total − 3 (page 5 of 8, 80 pt pages on a 1024×1366 iPad) with everything down to the
+    /// final transition, whole, in view, and letting go without going down: not completed.
+    @Test(.timeLimit(.minutes(2))) func reopeningThreePagesFromTheEndWithEverythingInViewAndLettingGoDoesNotComplete() async throws {
+        let opened = try await aShortChapterOnAnIPad(
+            "cortoreabrir", pageCount: 8, startPage: 5, window: CGSize(width: 1024, height: 1366), pageHeight: 80, transitionWhole: true
+        )
+        let chapterId = opened.ids[0]
+        touchesAndLetsGo(opened)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by letting go at page 5 of 8; the journal says \(notes)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+
+    // MARK: - SUWA-39 ronda 3, H2
+
+    /// R3-H2: j1 (17 pages) with its final transition whole on screen; then the reader is told j2 (40 pages), which opens
+    /// at `openAt`, and its pages are held: until they come `chapters` is [j2] and the pages, the collection and the toolbar
+    /// are j1's.
+    private func theNewChapterLoadingOverTheEndOfTheOld(_ mangaKey: String, openAt: Int, gate: Gate) async throws -> Opened {
+        let opened = try await open(
+            mangaKey: mangaKey, startPage: 16, holding: { _ in false }, chain: ["j1", "j2"], startKey: "j1", pageCount: 17
+        )
+        let webtoon = opened.webtoon
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let next = try #require(opened.chain.first { $0.key == "j2" })
+        await DataRepositories.shared.history.savePage(PageSave(chapter: opened.ids[1], page: openAt, totalPages: 40))
+        webtoon.viewModel.preloadedChapter = next
+        webtoon.viewModel.preloadedPages = try Self.pages(sourceKey: opened.sourceKey, chapterKey: "j2", in: opened.directory, count: 40)
+        webtoon.pagesLoadGate = { await gate.wait() }
+        opened.reader.setChapter(next)
+        opened.reader.loadCurrentChapter()
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(webtoon.chapters.map(\.key) == ["j2"], "\(webtoon.chapters.map(\.key))")
+        try #require(opened.sections == 1, "the collection has \(opened.sections) sections")
+        // j1's final transition is still whole on the screen
+        let last = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        let transition = try opened.frame(row: last, section: 0)
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(
+            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            "the old final transition is not whole on screen: \(transition) in \(viewport)"
+        )
+        return opened
+    }
+
+    /// The pages of the new chapter come: the reader opens it.
+    private func theNewChapterComes(_ opened: Opened, gate: Gate) async throws {
+        await gate.open()
+        opened.webtoon.pagesLoadGate = nil
+        try await waitUntil { opened.webtoon.anchor?.chapterKey == "j2" }
+    }
+
+    /// R3-H2 (i): j2 opens at page 20 and the old transition is on screen: the end of a scroll completes nothing.
+    @Test(.timeLimit(.minutes(2))) func theEndOfAScrollOverTheOldTransitionWhileTheNewChapterLoadsDoesNotCompleteIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandofin", openAt: 20, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end; the journal says \(notes)")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
+    /// R3-H2 (i), the other way in: a page turn by tap ends with the end of its animation.
+    @Test(.timeLimit(.minutes(2))) func aPageTurnTapOverTheOldTransitionWhileTheNewChapterLoadsDoesNotCompleteIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandotoque", openAt: 20, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.moveRight()
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end; the journal says \(notes)")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
+    /// R3-H2 (ii): j2 opens at page 3: it is not completed and the journal does not say «no completa» about it either
+    /// (the old chapter's end is not its end).
+    @Test(.timeLimit(.minutes(2))) func theOldTransitionWhileTheNewChapterLoadsAtPage3NeitherCompletesNorNotesAnything() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld("cargandotres", openAt: 3, gate: gate)
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        webtoon.moveRight()
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed by the old chapter's end")
+        #expect(notes.isEmpty, "the journal says \(notes) about j2")
+        try await theNewChapterComes(opened, gate: gate)
+        await opened.close()
+    }
+
+
+    // MARK: - SUWA-39 ronda 3, H4
+
+    /// R3-H4: the slider on short pages (150 pt on an iPad's screen): letting go of it drops the user at a page and the
+    /// screen shows the ones below it. The first drag that follows tells the page in the middle of the screen, which is
+    /// beyond the margin from the page the slider reported but not from the last one the screen showed: not a jump. It
+    /// kills the mutant that does not tell the screen when the slider is let go (after a first touch: before it, the opening
+    /// screen's pending report would tell the screen the slider dropped them at on the next touch anyway).
+    @Test(.timeLimit(.minutes(2))) func theSliderOnShortPagesCountsWhatTheScreenShowsWhereItDropsTheUser() async throws {
+        let opened = try await open(
+            mangaKey: "barracorta", startPage: 1, holding: { _ in false }, chain: ["k1"], startKey: "k1",
+            windowSize: CGSize(width: 768, height: 1024), pageCount: 30, pageSize: { _, _ in CGSize(width: 768, height: 150) }
+        )
+        let chapterId = opened.ids[0]
+        // the user moves first (a drag of a page): the screen it opened at has been told, so what tells the screen where the
+        // slider drops them is the slider itself and not that first touch
+        try await readsDown(opened, rows: [3])
+        let slider = opened.reader.pageSlider
+        slider.currentValue = 0.2
+        opened.reader.sliderMoved(slider)
+        // the finger stays on the slider a moment: the pages where it dropped are measured (they shrink from their
+        // provisional height to 150 pt) and the screen shows the ones below
+        try await Task.sleep(for: .seconds(2))
+        opened.reader.sliderStopped(slider)
+        try await Task.sleep(for: .seconds(1))
+        let page = opened.reader.currentPage
+        let lowest = try #require(opened.webtoon.lowestVisiblePage(), "no page on screen after the slider")
+        try #require(lowest - page >= 3, "the screen after the slider shows pages \(page)...\(lowest): too few for the test")
+        try #require(lowest + 1 < 30, "the slider dropped the user too low: \(page)...\(lowest)")
+        // the first drag: the middle of the screen at the page below the lowest one the screen showed
+        try await readsDown(opened, rows: [lowest + 1])
+        try await readsDown(opened, rows: Array((lowest + 2)...30))
+        try await readsDown(opened, rows: [31])
+        let completed = await completedInHistory(chapterId)
+        let refusals = journalLines(chapterId, startingWith: "webtoon: no completa")
+        #expect(completed, "not completed after the slider (dropped at \(page), screen down to \(lowest)); the journal says \(refusals)")
+        #expect(refusals.isEmpty, "\(refusals)")
         await opened.close()
     }
 

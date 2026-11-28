@@ -47,6 +47,15 @@ class ReaderViewController: BaseObservingViewController {
     /// completes only the chapter being read, and only if it is one of these (SUWA-17 C1). Only in the current
     /// visit: emptied on every chapter change (SUWA-17 D6).
     private var lastPageSeenChapters: Set<String> = []
+    /// The slider is dropping the user at another page (SUWA-39 B1).
+    private var isSliderJump = false
+    /// Webtoon only (SUWA-39 B1): how the user went down each chapter in this session, by its key. It starts when the
+    /// chapter opens (the page it opens at: «Continuar», the chapter list) or when the slider drops the user at
+    /// another page; a chapter entered going down from the previous one starts with its first report. A chapter
+    /// is completed only if it is a descent to its last page, whichever way would complete it.
+    private var webtoonDescents: [String: ReaderCompletion.WebtoonDescent] = [:]
+    /// The chapters whose refused completion already went to the journal (once each, until they are opened again).
+    private var webtoonRefusalsNoted: Set<String> = []
     /// The chapters this reader already tried to complete: once each (entering the transition and then going
     /// on to the next chapter is one completion, not two; SUWA-17 C2).
     private var completionAttempted: Set<String> = []
@@ -371,7 +380,7 @@ class ReaderViewController: BaseObservingViewController {
         addObserver(forName: "Reader.readingMode.\(manga.identifier)") { [weak self] _ in
             guard let self else { return }
             self.setReadingMode(UserDefaults.standard.string(forKey: "Reader.readingMode.\(self.manga.identifier)"))
-            self.reader?.setChapter(self.chapter, startPage: self.currentPage)
+            self.reloadReaderAtTheCurrentPage()
             // if the tap zone is auto, it will changed based on the current reader
             self.updateTapZone()
         }
@@ -386,7 +395,7 @@ class ReaderViewController: BaseObservingViewController {
         }
         let reloadBlock: (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
-            self.reader?.setChapter(self.chapter, startPage: self.currentPage)
+            self.reloadReaderAtTheCurrentPage()
         }
         // reload pages when processors change
         addObserver(forName: "Reader.downsampleImages", using: reloadBlock)
@@ -401,7 +410,7 @@ class ReaderViewController: BaseObservingViewController {
             self.configureBarToggleTapGestures()
             self.configureDictionaryLookupGesture()
             self.configureDictionaryOverlayInteractionMode()
-            self.reader?.setChapter(self.chapter, startPage: self.currentPage)
+            self.reloadReaderAtTheCurrentPage()
         }
         for key in [
             AppSettings.dictionary.enable.key,
@@ -793,6 +802,9 @@ extension ReaderViewController {
         // the position is the one it opens at, not the last chapter's: leaving before the reader tells anything
         // is not a change either (SUWA-17 F4)
         currentPosition = openingPosition()
+        // the descent of the webtoon starts at the page it opens at (SUWA-39 B1)
+        webtoonDescents[chapter.key] = .init(startingAt: max(1, currentPage))
+        webtoonRefusalsNoted.remove(chapter.key)
         // moving inside the page it opens at is not reading either (hallazgo 2, JoTa 17-nov)
         openedAt = (chapter.key, max(1, currentPage))
         // the page it opens at is not a change: nothing is saved until the user turns a page
@@ -802,6 +814,21 @@ extension ReaderViewController {
         )
         (reader as? ReaderWebtoonViewController)?.openingFraction = webtoonOpeningFraction()
         reader?.setChapter(chapter, startPage: currentPage)
+    }
+
+    /// The reader put in the chapter again at the page being read (the reading mode changed, or a setting that
+    /// reloads the reader). A webtoon reader takes over from another reader or from itself: the descent of the
+    /// chapter starts again at that page, as with the slider, because the pages the reader before turned to did not go
+    /// through it (SUWA-39 R2-I3). The paged and the text readers: unchanged.
+    func reloadReaderAtTheCurrentPage() {
+        restartWebtoonDescentAtTheCurrentPage()
+        reader?.setChapter(chapter, startPage: currentPage)
+    }
+
+    private func restartWebtoonDescentAtTheCurrentPage() {
+        guard reader is ReaderWebtoonViewController else { return }
+        webtoonDescents[chapter.key] = .init(startingAt: max(1, currentPage))
+        webtoonRefusalsNoted.remove(chapter.key)
     }
 
     /// Where in the page it opens at the webtoon reader goes (SUWA-19 D12): the history's scrollPosition is the
@@ -914,7 +941,20 @@ extension ReaderViewController {
         reader?.sliderMoved(value: sender.currentValue)
     }
     @objc func sliderStopped(_ sender: ReaderSliderView) {
-        reader?.sliderStopped(value: sender.currentValue)
+        sliderJump {
+            reader?.sliderStopped(value: sender.currentValue)
+        }
+    }
+
+    /// Tests (SUWA-39 R2): the page slider, whose handlers (`sliderMoved`, `sliderStopped`) are the reader's own.
+    var pageSlider: ReaderSliderView { toolbarView.sliderView }
+
+    /// What the slider does when the user lets go of it: the page it drops them at is deliberate, not a jump
+    /// (SUWA-39 B1: a webtoon descent starts there).
+    func sliderJump(_ body: () -> Void) {
+        isSliderJump = true
+        defer { isSliderJump = false }
+        body()
     }
 }
 
@@ -1303,7 +1343,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
                 lastPageSeen: lastPageSeenChapters.contains(self.chapter.key),
                 inForeground: appActivity.isActive
             ),
-            !AppSettings.general.incognitoMode.get()
+            !AppSettings.general.incognitoMode.get(),
+            // the webtoon: only a chapter the user went down (SUWA-39 B1)
+            webtoonMayComplete(self.chapter, totalPages: totalPages)
         {
             completionAttempted.insert(self.chapter.key)
             let readerType = String(describing: type(of: reader as Any))
@@ -1365,6 +1407,52 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         setCurrentPages(page...page, position: position)
     }
 
+    /// The webtoon reported `page` of the chapter being read: the slider starts a new descent there, anything else
+    /// goes on with the one it had (SUWA-39 B1).
+    private func noteWebtoonPage(_ page: Int, totalPages: Int) {
+        if isSliderJump {
+            webtoonDescents[chapter.key] = .init(startingAt: min(max(1, page), totalPages))
+            webtoonRefusalsNoted.remove(chapter.key)
+        } else {
+            webtoonDescents[chapter.key, default: .init()].report(page: page)
+        }
+    }
+
+    /// The screen the webtoon opened the chapter at (or the slider dropped the user at) shows the pages down to
+    /// `page`: they count as reached (SUWA-39 R2-I1).
+    ///
+    /// SUWA-39 R3-H1: the last page and the one before it do not count from the screen alone: a short chapter shows
+    /// its whole end on the screen it opens at (or where the slider drops the user), and the first touch would then
+    /// complete it without going down. Those two only count with a real page report going down.
+    func webtoonScreenShows(upToPage page: Int) {
+        let totalPages = toolbarView.totalPages ?? 0
+        webtoonDescents[chapter.key]?.screenShows(upTo: min(page, totalPages - 2))
+    }
+
+    /// Whether the descent of the chapter being read allows its completion, without writing anything (SUWA-39 B1):
+    /// the webtoon asks before it notes «webtoon: transición final», so a refusal is not preceded by it.
+    func webtoonDescentAllowsCompletion() -> Bool {
+        guard reader is ReaderWebtoonViewController else { return true }
+        return (webtoonDescents[chapter.key] ?? .init()).allowsCompletion(totalPages: toolbarView.totalPages ?? 0)
+    }
+
+    /// Whether the webtoon may complete `chapter`: only after going down it to its last page (SUWA-39 B1). A refusal
+    /// goes to the completion journal, once per chapter, with the jump that broke the descent and no titles (B2).
+    /// Other readers: always.
+    private func webtoonMayComplete(_ chapter: AidokuRunner.Chapter, totalPages: Int) -> Bool {
+        guard reader is ReaderWebtoonViewController else { return true }
+        let descent = webtoonDescents[chapter.key] ?? .init()
+        if descent.allowsCompletion(totalPages: totalPages) { return true }
+        if webtoonRefusalsNoted.insert(chapter.key).inserted {
+            CompletionJournal.record(
+                .init(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: chapter.key),
+                reason: descent.jump.map { "webtoon: no completa, salto \($0.from)→\($0.to)" } ?? "webtoon: no completa, sin bajada",
+                detail: "página \(currentPage) de \(totalPages), hasta la \(descent.reached.map(String.init) ?? "-")"
+            )
+        }
+        return false
+    }
+
     func setCurrentPages(_ pages: ClosedRange<Int>) {
         setCurrentPages(pages, position: nil)
     }
@@ -1394,6 +1482,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             return
         }
         let previousPage = currentPage
+        if reader is ReaderWebtoonViewController {
+            noteWebtoonPage(pages.lowerBound, totalPages: totalPages)
+        }
 
         updateDescriptionButton(pages: pages)
         updateAutoScrollButton()
@@ -1517,6 +1608,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         guard appActivity.isActive else { return false } // every reader, also the text one (SUWA-12 I1)
         guard !AppSettings.general.incognitoMode.get() else { return false }
         // once per chapter in this reader (it counted already)
+        guard !completionAttempted.contains(chapter.key) else { return true }
+        // the webtoon completes the chapters the user went down (SUWA-39 B1), whichever way asks
+        guard webtoonMayComplete(chapter, totalPages: toolbarView.totalPages ?? 0) else { return false }
         guard completionAttempted.insert(chapter.key).inserted else { return true }
 
         let reason = "\(completionTrigger) (\(String(describing: type(of: reader as Any))), página \(currentPage) de \(toolbarView.totalPages ?? 0))"
