@@ -192,4 +192,20 @@ struct ReaderWebtoonDescentTests {
         #expect(unstarted.jump == ReaderCompletion.WebtoonDescent.Jump(from: 0, to: 5))
     }
 
+    /// T4: the margin of entry is two pages: entering the chapter from the previous one going down, a first report at
+    /// its third page is not the start (it came by a jump or from below); at its second it is.
+    @Test func aChapterFirstSeenAtItsThirdPageIsNotADescent() {
+        var result = ReaderCompletion.WebtoonDescent()
+        result.report(page: 3)
+        #expect(result.jump == ReaderCompletion.WebtoonDescent.Jump(from: 0, to: 3))
+        for page in down(4, total + 1) {
+            result.report(page: page)
+        }
+        #expect(!result.allowsCompletion(totalPages: total))
+
+        var entering = ReaderCompletion.WebtoonDescent()
+        entering.report(page: 2)
+        #expect(entering.jump == nil)
+        #expect(entering.reached == 2)
+    }
 }

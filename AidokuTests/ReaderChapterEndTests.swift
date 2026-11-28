@@ -24,8 +24,7 @@ extension ImagePipelineSwappingTests {
     /// A reader on `chapter` of a manga with chapters 1 and 2 (the source's order, newest first).
     private func reader(
         mangaKey: String,
-        chapter: AidokuRunner.Chapter,
-        pageCount: Int = ReaderChapterEndTests.pageCount
+        chapter: AidokuRunner.Chapter
     ) async -> (ReaderViewController, AidokuRunner.Manga) {
         let manga = AidokuRunner.Manga(sourceKey: "lectorfinal", key: mangaKey, title: "Final", chapters: [second, first])
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
@@ -35,7 +34,7 @@ extension ImagePipelineSwappingTests {
         reader.loadViewIfNeeded()
         try? await Task.sleep(for: .seconds(1))
         reader.presentedViewController?.dismiss(animated: false)
-        reader.setPages((0..<pageCount).map {
+        reader.setPages((0..<Self.pageCount).map {
             Page(sourceId: manga.sourceKey, chapterId: chapter.key, index: $0, imageURL: "https://example.invalid/\($0).jpg")
         })
         return (reader, manga)
