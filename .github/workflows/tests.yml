@@ -1,0 +1,119 @@
+name: Tests
+
+# Suite completa de AidokuTests en un Mac de GitHub (gratis en repos públicos),
+# para que el Mac de desarrollo solo ejecute los tests de lo que se toca.
+on:
+  pull_request:
+    branches: ["jota/**"]
+  push:
+    branches: ["suwa*", "jota/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    name: AidokuTests (iPhone)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Paquetes en caché
+        uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-${{ hashFiles('Aidoku.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Elegir simulador
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 .github/workflows/supporting/ci/pick_simulator.py iPhone)
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar y pasar los tests
+        run: |
+          mkdir -p build
+          set +e
+          xcodebuild test \
+            -scheme Aidoku \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -only-testing:AidokuTests \
+            -clonedSourcePackagesDirPath .spm \
+            -skipPackagePluginValidation -skipMacroValidation \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -resultBundlePath build/iphone.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            > build/iphone.log 2>&1
+          rc=$?
+          grep -E ': error:|Test Suite .*(passed|failed)|Executed [0-9]+ test|\*\* TEST|Test Case .* failed' build/iphone.log | tail -200
+          exit $rc
+
+      - name: Avisos del compilador
+        if: always()
+        run: |
+          n=$(grep -E '^/.*: warning:' build/iphone.log | sort -u | wc -l | tr -d ' ')
+          echo "Avisos (únicos): $n" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Resultado
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-xcresult
+          path: |
+            build/iphone.xcresult
+            build/iphone.log
+          retention-days: 7
+
+  ipad:
+    name: Lector webtoon (iPad)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Paquetes en caché
+        uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-${{ hashFiles('Aidoku.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Elegir simulador
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 .github/workflows/supporting/ci/pick_simulator.py iPad)
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Tests del lector webtoon
+        run: |
+          mkdir -p build
+          set +e
+          args=""
+          for f in AidokuTests/ReaderWebtoon*Tests.swift AidokuTests/ReaderChapterEndTests.swift AidokuTests/ReadingAnchorGeometryTests.swift; do
+            [ -f "$f" ] && args="$args -only-testing:AidokuTests/$(basename "$f" .swift)"
+          done
+          xcodebuild test \
+            -scheme Aidoku \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            $args \
+            -clonedSourcePackagesDirPath .spm \
+            -skipPackagePluginValidation -skipMacroValidation \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -resultBundlePath build/ipad.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            > build/ipad.log 2>&1
+          rc=$?
+          grep -E ': error:|Test Suite .*(passed|failed)|Executed [0-9]+ test|\*\* TEST|Test Case .* failed' build/ipad.log | tail -200
+          exit $rc
+
+      - name: Resultado
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-xcresult
+          path: |
+            build/ipad.xcresult
+            build/ipad.log
+          retention-days: 7
