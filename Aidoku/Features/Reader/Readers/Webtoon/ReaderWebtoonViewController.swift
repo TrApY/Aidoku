@@ -1281,7 +1281,9 @@ extension ReaderWebtoonViewController {
 
         // a trim left for later (the user was touching when the chapter came in) is done when nothing is loading
         // (SUWA-39 A3)
-        if !loadingNext, !loadingPrevious, chapters.count > maxRetainedChapters, !isUserTouching { // pendiente[M1#10]
+        // (UIKit may still say it is dragging or decelerating when it tells the end of a scroll: `trimPendingSection`
+        // looks again a turn later) (SUWA-39 R2-m1)
+        if !loadingNext, !loadingPrevious, chapters.count > maxRetainedChapters {
             Task { @MainActor in
                 await trimPendingSection()
             }
@@ -1305,10 +1307,16 @@ extension ReaderWebtoonViewController {
     /// The batch is applied and the screen is on the anchor: the scroll events are the user's again. A change of a
     /// generation before the current one (a chapter was opened since) no longer counts (SUWA-39 R2-m2).
     private func endSectionChange(_ generation: Int) {
-        sectionChanges = max(0, sectionChanges - 1) // pendiente[M2#11]
+        guard generation == sectionGeneration else { return }
+        sectionChanges = max(0, sectionChanges - 1)
         // the page measured ahead and the decode window were counted on the sections of before
         measuredAheadFrom = nil
-         // pendiente[M3#12]
+        // what was left for the end of the change (the chapters after the one that came in, the pages to measure) is
+        // looked at now, if nobody is touching the content (SUWA-39 R2-m3, m6)
+        if sectionChanges == 0, infinite, !isUserTouching {
+            checkInfiniteLoad()
+            measureAhead()
+        }
     }
 
     /// Takes the section at `index` out: the arrays first, then the collection's batch. The caller holds the change
@@ -1391,9 +1399,10 @@ extension ReaderWebtoonViewController {
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
             try? await Task.sleep(nanoseconds: 500_000_000)
-             // pendiente[M5#13]
+            if Task.isCancelled { return }
         }
-         // pendiente[M4#14]
+        // the wait was long: the chapter may be in already, or no longer be the previous one (SUWA-39 R2-m4)
+        guard delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
@@ -1454,9 +1463,10 @@ extension ReaderWebtoonViewController {
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
             try? await Task.sleep(nanoseconds: 500_000_000)
-             // pendiente[M5#15]
+            if Task.isCancelled { return }
         }
-         // pendiente[M4#16]
+        // the wait was long: the chapter may be in already, or no longer be the next one (SUWA-39 R2-m4)
+        guard delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
@@ -1702,7 +1712,10 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         measureWantedIDs.set([])
         // and the data of its pages coming (SUWA-29 F1): the next chapter's pages may never come to take their place
         stopDownloadingAhead()
-         // pendiente[M2#17]
+        // a change of the sections that was going on (a batch that does not come back) is of the chapters before: the
+        // ones that count now start from here (SUWA-39 R2-m2)
+        sectionGeneration += 1
+        sectionChanges = 0
         screenReachPending = false
         self.chapter = chapter
         // a new chapter: its first page is reported even if it has the number the last one had
