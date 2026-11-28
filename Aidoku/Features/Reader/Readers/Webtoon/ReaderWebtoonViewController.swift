@@ -101,6 +101,9 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// The screen the chapter opened at (or the slider dropped the user at) still has to tell the pages it shows: the
     /// user has not moved yet (SUWA-39 R2-I1).
     private var screenReachPending = false
+    /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
+    /// there yet: it is made when they are (SUWA-39 R3-H2).
+    private var infiniteLoadSkipped = false
     private var dictionaryOverlayTapHandler: ((String, String, CGRect, [CGRect]) -> Void)?
     private var dictionaryOverlayInteractionMode: DictionaryOverlayInteractionMode = .none
 
@@ -451,6 +454,8 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
             !isChangingSections,
             let chapter,
             let chapterIndex = chapters.firstIndex(of: chapter),
+            // not while the pages of the chapter are still the old ones (SUWA-39 R3-H2)
+            sectionHolds(chapterAt: chapterIndex),
             let chapterPages = pages[safe: chapterIndex],
             collectionNode.view.numberOfSections == pages.count
         else { return nil }
@@ -1220,6 +1225,13 @@ extension ReaderWebtoonViewController {
         // the sections are changing: what this looks at (the pages under the screen, the chapter's end) is not there
         // yet (SUWA-39 A1)
         guard !isChangingSections else { return }
+        // `setChapter` is waiting for the pages of the new chapter: `chapters` has it, `pages` and the collection still
+        // have the old chapter's, and what they say (its end on screen, its page count) is not the new chapter's
+        // (SUWA-39 R3-H2). It is made again when the pages come.
+        if let chapter, let chapterIndex = chapters.firstIndex(of: chapter), !sectionHolds(chapterAt: chapterIndex) {
+            infiniteLoadSkipped = true
+            return
+        }
         // prepend previous chapter
         if !loadingPrevious {
             let topPath = getCurrentPagePath(pos: .top)
@@ -1717,6 +1729,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         sectionGeneration += 1
         sectionChanges = 0
         screenReachPending = false
+        infiniteLoadSkipped = false
         self.chapter = chapter
         // a new chapter: its first page is reported even if it has the number the last one had
         pageReports.reset()
@@ -1785,6 +1798,13 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             }
             // the screen it opened at is the one the user was looking at until they move: its pages count (SUWA-39 R2-I1)
             screenReachPending = true
+            // the check of the end that the old pages made impossible is made now (SUWA-39 R3-H2)
+            if infiniteLoadSkipped {
+                infiniteLoadSkipped = false
+                if infinite, !isChangingSections, !isUserTouching {
+                    checkInfiniteLoad()
+                }
+            }
         }
     }
 }
