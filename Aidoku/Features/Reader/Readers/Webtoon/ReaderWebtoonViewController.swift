@@ -108,6 +108,11 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// The screen the chapter opened at (or the slider dropped the user at) still has to tell the pages it shows: the
     /// user has not moved yet (SUWA-39 R2-I1).
     private var screenReachPending = false
+    /// SUWA-41 M1: where the screen was at the first gesture after the chapter opened (or when the slider was let go):
+    /// how far the bottom of the screen was from the bottom of the chapter's final transition, in the chapter's own
+    /// coordinates, so a layout that moves the offset (pages above measured, a chapter put in above or trimmed) does not
+    /// move it. The screen «went down» when that gap is smaller than this one by more than a point.
+    private var screenGapAtTheFirstGesture: CGFloat?
     /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
     /// there yet: it is made when they are (SUWA-39 R3-H2).
     private var infiniteLoadSkipped = false
@@ -492,7 +497,59 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         // (SUWA-39 R3-H5)
         guard let page = lowestVisiblePage() else { return }
         screenReachPending = false
-        delegate?.webtoonScreenShows(upToPage: page)
+        // the page in the middle of the screen and where the screen is, taken now, before anything moves (SUWA-41 M1)
+        screenGapAtTheFirstGesture = gapToTheEndOfTheChapter()
+        delegate?.webtoonScreenShows(upToPage: page, middle: screenMiddlePage())
+    }
+
+    /// The page the middle of the screen shows, counted as `getCurrentPage()` counts them but only when the collection is
+    /// the reader's chapters (as `lowestVisiblePage()`): the transition after the last page is the total + 1, and so is
+    /// the middle of a screen that is below the chapter's section (SUWA-41 M1, A4).
+    func screenMiddlePage() -> Int? {
+        guard
+            !isChangingSections,
+            let chapter,
+            let chapterIndex = chapters.firstIndex(of: chapter),
+            sectionHolds(chapterAt: chapterIndex),
+            let chapterPages = pages[safe: chapterIndex],
+            collectionNode.view.numberOfSections == pages.count
+        else { return nil }
+        let hasStartInfo = chapterPages.first?.type != .imagePage
+        let hasEndInfo = chapterPages.last?.type != .imagePage
+        let total = chapterPages.count - (hasStartInfo ? 1 : 0) - (hasEndInfo ? 1 : 0)
+        let middle = CGPoint(
+            x: collectionNode.contentOffset.x,
+            y: collectionNode.contentOffset.y + collectionNode.bounds.height / 2
+        )
+        guard let path = collectionNode.indexPathForItem(at: middle) else {
+            // nothing under the middle: past the end of what is loaded
+            return middle.y >= collectionNode.view.contentSize.height ? total + 1 : nil
+        }
+        if path.section > chapterIndex { return total + 1 }
+        if path.section < chapterIndex { return nil }
+        return min(max(path.row + (hasStartInfo ? 0 : 1), 0), chapterPages.count - (hasStartInfo ? 1 : 0))
+    }
+
+    /// How far the bottom of the screen is from the bottom of the current chapter's last item (its final transition),
+    /// in the chapter's own coordinates; nil if the collection is not the reader's chapters (SUWA-41 M1, A1).
+    private func gapToTheEndOfTheChapter() -> CGFloat? {
+        guard
+            !isChangingSections,
+            let chapter,
+            let chapterIndex = chapters.firstIndex(of: chapter),
+            sectionHolds(chapterAt: chapterIndex),
+            let chapterPages = pages[safe: chapterIndex],
+            collectionNode.view.numberOfSections == pages.count,
+            let last = collectionNode.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: chapterPages.count - 1, section: chapterIndex))
+        else { return nil }
+        return last.frame.maxY - (collectionNode.contentOffset.y + collectionNode.bounds.height)
+    }
+
+    /// Whether the screen went down since the first gesture after the chapter opened (or the slider was let go): the
+    /// bottom of the screen is nearer the end of the chapter than it was then, by more than a point (SUWA-41 M1, A1).
+    var screenWentDownSinceTheFirstGesture: Bool {
+        guard let reference = screenGapAtTheFirstGesture, let gap = gapToTheEndOfTheChapter() else { return false }
+        return gap < reference - 1
     }
 
     /// The page of the anchor, counted as getCurrentPage() counts them, when it is in the current chapter.
@@ -1773,6 +1830,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         loadingNext = false
         loadingPrevious = false
         screenReachPending = false
+        screenGapAtTheFirstGesture = nil
         infiniteLoadSkipped = false
         completionWaitsForGesture = false
         self.chapter = chapter

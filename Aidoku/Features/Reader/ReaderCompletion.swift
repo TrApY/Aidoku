@@ -139,6 +139,9 @@ extension ReaderCompletion {
         private(set) var jump: Jump?
         /// The last page reported (where a jump starts from).
         private var last = 0
+        /// The page the middle of the screen was on when the screen the descent starts on was told (the transition
+        /// after the last page is `total + 1`); nil: not known. Only valid for this descent (SUWA-41 M1).
+        private(set) var screenMiddle: Int?
 
         /// Nothing started it: the chapter was entered going down from the previous one (its first report counts) or
         /// from below.
@@ -153,7 +156,7 @@ extension ReaderCompletion {
 
         /// A new page report of the chapter (the transition after the last page is `total + 1`, the one before the
         /// first page is 0).
-        mutating func report(page raw: Int) {
+        mutating func report(page raw: Int, goingDown: Bool = false) {
             let page = max(1, raw)
             defer { last = page }
             guard jump == nil else { return }
@@ -177,9 +180,11 @@ extension ReaderCompletion {
         /// the pages down to `page`: what is seen counts as reached, so the user's first moves, which tell the page in
         /// the middle of the screen and not the one at its top, are not a jump (SUWA-39 R2-I1). Not once it broke, and
         /// not for a chapter nothing started a descent in.
-        mutating func screenShows(upTo page: Int) {
+        /// `middle`: the page the middle of that screen is on, for `report(page:goingDown:)` (SUWA-41 M1).
+        mutating func screenShows(upTo page: Int, middle: Int? = nil) {
             guard jump == nil, let reached else { return }
             self.reached = max(reached, page)
+            screenMiddle = middle
         }
 
         /// Whether the chapter, of `totalPages` pages, may be completed: the user went down it to its last page (or the

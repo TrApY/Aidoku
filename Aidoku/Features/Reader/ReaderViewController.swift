@@ -1414,7 +1414,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             webtoonDescents[chapter.key] = .init(startingAt: min(max(1, page), totalPages))
             webtoonRefusalsNoted.remove(chapter.key)
         } else {
-            webtoonDescents[chapter.key, default: .init()].report(page: page)
+            // whether the screen went down from the one of the first gesture is the webtoon's to say (SUWA-41 M1)
+            let goingDown = (reader as? ReaderWebtoonViewController)?.screenWentDownSinceTheFirstGesture ?? false
+            webtoonDescents[chapter.key, default: .init()].report(page: page, goingDown: goingDown)
         }
     }
 
@@ -1424,9 +1426,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
     /// SUWA-39 R3-H1: the last page and the one before it do not count from the screen alone: a short chapter shows
     /// its whole end on the screen it opens at (or where the slider drops the user), and the first touch would then
     /// complete it without going down. Those two only count with a real page report going down.
-    func webtoonScreenShows(upToPage page: Int) {
+    func webtoonScreenShows(upToPage page: Int, middle: Int?) {
         let totalPages = toolbarView.totalPages ?? 0
-        webtoonDescents[chapter.key]?.screenShows(upTo: min(page, totalPages - 2))
+        webtoonDescents[chapter.key]?.screenShows(upTo: min(page, totalPages - 2), middle: middle)
     }
 
     /// Whether the descent of the chapter being read allows its completion, without writing anything (SUWA-39 B1):
