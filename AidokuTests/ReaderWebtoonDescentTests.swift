@@ -209,7 +209,6 @@ struct ReaderWebtoonDescentTests {
         #expect(entering.reached == 2)
     }
 
-
     // MARK: - SUWA-41 M1: the opening screen whose middle is already in the final transition
 
     /// A chapter of 8 pages opened at the 6th (total − 2): the screen shows down to the end, and the middle of it is in the

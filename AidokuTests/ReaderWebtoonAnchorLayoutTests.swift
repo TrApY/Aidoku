@@ -1046,7 +1046,8 @@ extension ImagePipelineSwappingTests {
         oldEndOnScreen: Bool = true
     ) async throws -> Opened {
         let opened = try await open(
-            mangaKey: mangaKey, startPage: oldEndOnScreen ? 16 : 3, holding: { _ in false }, chain: chain, startKey: "j1", windowSize: window, pageCount: 17
+            mangaKey: mangaKey, startPage: oldEndOnScreen ? 16 : 3, holding: { _ in false }, chain: chain, startKey: "j1",
+            windowSize: window, pageCount: 17
         )
         let webtoon = opened.webtoon
         if oldEndOnScreen {
@@ -1300,7 +1301,9 @@ extension ImagePipelineSwappingTests {
 
     /// M3 (T8): the same as T7 with the previous chapter (the top of the chapter: `isLoadingPrevious`).
     @Test(.timeLimit(.minutes(2))) func aLoadOfThePreviousChapterFromBeforeSetChapterDoesNotFreeTheIndicatorOfTheOneGoingOn() async throws {
-        let opened = try await open(mangaKey: "cargaviejaprev", startPage: 6, holding: { _ in false }, chain: ["p1", "p2", "p3", "p4"], startKey: "p3")
+        let opened = try await open(
+            mangaKey: "cargaviejaprev", startPage: 6, holding: { _ in false }, chain: ["p1", "p2", "p3", "p4"], startKey: "p3"
+        )
         let webtoon = opened.webtoon
         let gates = CallGates()
         webtoon.adjacentPreloadGate = { await gates.wait() }
@@ -1443,7 +1446,8 @@ extension ImagePipelineSwappingTests {
     @Test(.timeLimit(.minutes(2))) func theRetryAfterTheNewChapterLoadsStillBringsTheNextChapterIn() async throws {
         let gate = Gate()
         let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
-            "reintentosigue", openAt: 5, gate: gate, chain: ["j1", "j2", "j3"], window: Self.anIPad, nextPageCount: 5, nextPageSize: Self.shortPagesOfAnIPad
+            "reintentosigue", openAt: 5, gate: gate, chain: ["j1", "j2", "j3"], window: Self.anIPad,
+            nextPageCount: 5, nextPageSize: Self.shortPagesOfAnIPad
         )
         let webtoon = opened.webtoon
         let j3 = try #require(opened.chain.first { $0.key == "j3" })
@@ -1485,7 +1489,11 @@ extension ImagePipelineSwappingTests {
 
     /// 8 pages of 150 pt on an iPad, opened at the 6th (total − 2): the screen shows down to the end, the middle of it in
     /// the final transition, which is not whole yet.
-    private func openedWithTheMiddleInTheTransition(_ mangaKey: String, pageHeight: CGFloat = 150, transitionWhole: Bool = false) async throws -> Opened {
+    private func openedWithTheMiddleInTheTransition(
+        _ mangaKey: String,
+        pageHeight: CGFloat = 150,
+        transitionWhole: Bool = false
+    ) async throws -> Opened {
         let opened = try await aShortChapterOnAnIPad(mangaKey, pageCount: 8, startPage: 6, pageHeight: pageHeight, transitionWhole: transitionWhole)
         let middle = opened.webtoon.screenMiddlePage()
         try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
@@ -1570,7 +1578,10 @@ extension ImagePipelineSwappingTests {
         try await Task.sleep(for: .milliseconds(500))
         try #require(opened.reader.chapter.key == "h1", "the reader is in \(opened.reader.chapter.key)")
         let completedByTheReport = await completedInHistory(opened.ids[0])
-        #expect(completedByTheReport, "h1 not completed by its transition's page report; the journal says \(journalLines(opened.ids[0], startingWith: "webtoon:"))")
+        #expect(
+            completedByTheReport,
+            "h1 not completed by its transition's page report; the journal says \(journalLines(opened.ids[0], startingWith: "webtoon:"))"
+        )
         // and on to h2's first page
         try await readsDown(opened, rows: [1], section: 1)
         try await Task.sleep(for: .seconds(1))
@@ -1611,7 +1622,6 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
-
     // MARK: - SUWA-41 ronda 2
 
     /// The user drags the content `points` down the chapter (the screen goes down) and lets go.
@@ -1625,7 +1635,8 @@ extension ImagePipelineSwappingTests {
     /// H1: 8 pages of 120 pt on an iPad, opened at the 5th (total − 3): the middle of the screen is in the final transition
     /// (page 9), which is not whole. Going down 100 pt completes the chapter as it does from the 6th (T1): the page report
     /// of the transition counts as if it came from the last page.
-    @Test(.timeLimit(.minutes(2))) func goingDownFromAnOpeningScreenThreePagesFromTheEndWithTheMiddleInTheTransitionCompletesTheChapter() async throws {
+    @Test(.timeLimit(.minutes(2)))
+    func goingDownFromAnOpeningScreenThreePagesFromTheEndWithTheMiddleInTheTransitionCompletesTheChapter() async throws {
         let opened = try await aShortChapterOnAnIPad("centroentransiciontres", pageCount: 8, startPage: 5, pageHeight: 120)
         let middle = opened.webtoon.screenMiddlePage()
         try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
