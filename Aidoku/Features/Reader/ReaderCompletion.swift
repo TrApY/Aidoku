@@ -129,6 +129,13 @@ extension ReaderCompletion {
             let to: Int
         }
 
+        /// What `report(page:goingDown:)` made of a page that is not further down than the middle of the screen the descent
+        /// started on: `wentDown` (the screen went down from it: it counts as reached), `ignored` (it did not: it counts
+        /// for nothing and breaks nothing), or `notApplied` (the rule of that middle did not decide it).
+        enum MiddleRule {
+            case notApplied, wentDown, ignored
+        }
+
         /// How many pages down a report may be from the highest one reached and still be going down (the transition
         /// and quick swipes). A jump further than that, not from the slider, breaks the descent.
         static let margin = 2
@@ -156,14 +163,13 @@ extension ReaderCompletion {
 
         /// A new page report of the chapter (the transition after the last page is `total + 1`, the one before the
         /// first page is 0). `goingDown`: the screen is lower in the chapter than the one the descent started on, at the
-        /// first gesture (SUWA-41 M1). Returns whether the page was taken as the screen going down from the one the
-        /// descent started on (the page of its middle, going down): the reader then counts the report as coming from the
-        /// last page (SUWA-41 H1).
+        /// first gesture (SUWA-41 M1). Says what became of the page when it is one of the middle of the screen the descent
+        /// started on (SUWA-41 H1, H2).
         @discardableResult
-        mutating func report(page raw: Int, goingDown: Bool = false) -> Bool {
+        mutating func report(page raw: Int, goingDown: Bool = false) -> MiddleRule {
             let page = max(1, raw)
             defer { last = page }
-            guard jump == nil else { return false }
+            guard jump == nil else { return .notApplied }
             guard let reached else {
                 // nothing opened it: going down from the previous chapter it shows its first page or the next one
                 if page <= Self.margin {
@@ -171,7 +177,7 @@ extension ReaderCompletion {
                 } else {
                     jump = Jump(from: 0, to: page)
                 }
-                return false
+                return .notApplied
             }
             // SUWA-41 M1 (JoTa, 2-dic: J1 a): the screen the descent starts on already had the middle on `screenMiddle` (the
             // final transition, with short pages): going down from it is going down, as if the pages had been read one by
@@ -181,14 +187,14 @@ extension ReaderCompletion {
                 if goingDown {
                     self.reached = max(reached, page)
                 }
-                return goingDown
+                return goingDown ? .wentDown : .ignored
             }
             if page <= reached + Self.margin {
                 self.reached = max(reached, page)
             } else {
                 jump = Jump(from: last, to: page)
             }
-            return false
+            return .notApplied
         }
 
         /// The screen the descent starts on (the one the chapter opened at, or the slider dropped the user at) shows
