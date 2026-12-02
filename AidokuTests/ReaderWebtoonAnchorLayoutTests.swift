@@ -1658,12 +1658,12 @@ extension ImagePipelineSwappingTests {
     }
 
     /// H3: an auto scroll that was already going when `setChapter` was called (the keyboard shortcut of the next chapter
-    /// does not stop it) is still going when the pages of the new chapter come: it takes the screen to the end of j2
-    /// (one page of 50 pt, all of it on screen) and completes it there, as it would have with no wait for the pages.
+    /// does not stop it) is still going when the pages of the new chapter come: it takes the screen down j2 (two pages
+    /// of 700 pt, more than a screen) to its end and completes it there, as it would have with no wait for the pages.
     @Test(.timeLimit(.minutes(2))) func anAutoScrollGoingWhenTheNewChapterLoadsCompletesItAtItsEnd() async throws {
         let gate = Gate()
         let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
-            "autoscrollenmarcha", openAt: 1, gate: gate, nextPageCount: 1, nextPageSize: { _, _ in CGSize(width: 402, height: 50) },
+            "autoscrollenmarcha", openAt: 1, gate: gate, nextPageCount: 2, nextPageSize: { _, _ in CGSize(width: 402, height: 700) },
             oldEndOnScreen: false
         )
         let webtoon = opened.webtoon
@@ -1673,7 +1673,8 @@ extension ImagePipelineSwappingTests {
         webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
         try #require(webtoon.isAutoScrolling, "the auto scroll stopped before the pages came")
         try await theNewChapterComes(opened, gate: gate)
-        let completed = await completedInHistory(opened.ids[1], seconds: 8)
+        try #require(webtoon.isAutoScrolling, "the auto scroll stopped as the pages came")
+        let completed = await completedInHistory(opened.ids[1], seconds: 40)
         let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
         #expect(completed, "j2 not completed at the end of the auto scroll; the journal says \(notes); auto scroll \(webtoon.isAutoScrolling)")
         webtoon.stopAutoScroll()
