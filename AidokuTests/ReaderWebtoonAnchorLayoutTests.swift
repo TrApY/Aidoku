@@ -1339,5 +1339,144 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    // MARK: - SUWA-41 M2: the retry after the new chapter loads completes nothing without a gesture
+
+    private static let anIPad = CGSize(width: 768, height: 1024)
+    private static let shortPagesOfAnIPad: @Sendable (String, Int) -> CGSize = { _, _ in CGSize(width: 768, height: 150) }
+
+    /// j2's final transition is whole on the screen (the precondition of M2: with no gesture on it, it would complete).
+    private func requireTheTransitionOfTheNewChapterWhole(_ opened: Opened) throws {
+        let webtoon = opened.webtoon
+        let section = try #require(webtoon.chapters.firstIndex { $0.key == "j2" }, "j2 is not in the reader: \(webtoon.chapters.map(\.key))")
+        let last = webtoon.collectionNode.numberOfItems(inSection: section) - 1
+        let transition = try opened.frame(row: last, section: section)
+        let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
+        try #require(
+            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            "j2's final transition is not whole on screen: \(transition) in \(viewport)"
+        )
+    }
+
+    /// M2 (T4): j2 is a chapter of one page of 50 pt on the phone's screen (402×874): all of it, both transitions included,
+    /// is in the first layout, so its final transition is whole on screen the moment its pages come. A scroll end over j1's
+    /// old pages was skipped meanwhile, and the retry that makes it again when the pages come completes j2 with no gesture
+    /// on it (the gesture that was skipped was on j1). Nothing completes it and nothing is noted: not by the retry, and not
+    /// by the end of a scroll that the system makes by itself.
+    @Test(.timeLimit(.minutes(2))) func theRetryAfterTheNewChapterLoadsDoesNotCompleteItWithoutAGestureOnIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "reintentosingesto", openAt: 1, gate: gate, nextPageCount: 1, nextPageSize: { _, _ in CGSize(width: 402, height: 50) }
+        )
+        let webtoon = opened.webtoon
+        // the end of a scroll while the pages come: skipped, to be made again when they come
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await theNewChapterComes(opened, gate: gate)
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        try requireTheTransitionOfTheNewChapterWhole(opened)
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed with no gesture on it; the journal says \(notes)")
+        #expect(journalLines(opened.ids[1], startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// M2 (T4 on the geometry the spec suggests): j2 (5 pages of 150 pt on an iPad) opens at its last page, its final
+    /// transition whole on screen once the layout settles. The retry itself does not see the end yet (the cells of the end
+    /// are not laid out when it runs), but the end of the scroll that the system makes right after (no gesture of the
+    /// user's) checks it again and, without the fix, completes j2.
+    @Test(.timeLimit(.minutes(2))) func theRetryAfterTheNewChapterLoadsOnAnIPadDoesNotCompleteItWithoutAGestureOnIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "reintentosingesto", openAt: 5, gate: gate, window: Self.anIPad, nextPageCount: 5, nextPageSize: Self.shortPagesOfAnIPad
+        )
+        let webtoon = opened.webtoon
+        // the end of a scroll while the pages come: skipped, to be made again when they come
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await theNewChapterComes(opened, gate: gate)
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await Task.sleep(for: .seconds(2))
+        try requireTheTransitionOfTheNewChapterWhole(opened)
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed with no gesture on it; the journal says \(notes)")
+        #expect(journalLines(opened.ids[1], startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// M2 (T4b, A6): the same, with j1 before j2 in the chain, brought in above by the retry itself (j2's chapter is one
+    /// page of 50 pt on the phone: all of it, with both transitions, shows in the screen, so the top of the screen is the
+    /// previous chapter's transition): the end of that change of sections checks the end again and must not complete j2 either.
+    @Test(.timeLimit(.minutes(2))) func theRetryThatPutsThePreviousChapterInDoesNotCompleteTheNewChapterEither() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "reintentoprevio", openAt: 1, gate: gate, nextPageCount: 1, nextPageSize: { _, _ in CGSize(width: 402, height: 50) }
+        )
+        let webtoon = opened.webtoon
+        // the previous chapter (j1) is there when the retry asks for it
+        let j1 = try #require(opened.chain.first { $0.key == "j1" })
+        let j1Pages = try Self.pages(sourceKey: opened.sourceKey, chapterKey: "j1", in: opened.directory, count: 17)
+        webtoon.adjacentPreloadGate = {
+            webtoon.viewModel.preloadedChapter = j1
+            webtoon.viewModel.preloadedPages = j1Pages
+        }
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await theNewChapterComes(opened, gate: gate)
+        // the system ends the scroll that put the screen on the chapter (not a gesture of the user's): the load that waited
+        // for the scroll to stop goes on
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["j1", "j2"] }
+        try await Task.sleep(for: .seconds(2))
+        try #require(webtoon.chapters.map(\.key) == ["j1", "j2"], "the retry did not put j1 in above: \(webtoon.chapters.map(\.key))")
+        try requireTheTransitionOfTheNewChapterWhole(opened)
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(await storedProgress(opened.ids[1]).completed == false, "j2 completed with no gesture on it; the journal says \(notes)")
+        #expect(journalLines(opened.ids[1], startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// M2 (T5, protector, born green): the retry goes on loading: with j3 after j2 in the chain, it comes in.
+    @Test(.timeLimit(.minutes(2))) func theRetryAfterTheNewChapterLoadsStillBringsTheNextChapterIn() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "reintentosigue", openAt: 5, gate: gate, chain: ["j1", "j2", "j3"], window: Self.anIPad, nextPageCount: 5, nextPageSize: Self.shortPagesOfAnIPad
+        )
+        let webtoon = opened.webtoon
+        let j3 = try #require(opened.chain.first { $0.key == "j3" })
+        let j3Pages = try Self.pages(sourceKey: opened.sourceKey, chapterKey: "j3", in: opened.directory, count: 5, size: Self.shortPagesOfAnIPad)
+        webtoon.adjacentPreloadGate = {
+            webtoon.viewModel.preloadedChapter = j3
+            webtoon.viewModel.preloadedPages = j3Pages
+        }
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await theNewChapterComes(opened, gate: gate)
+        // (the system ends the scroll that put the screen on the chapter, as in the test before)
+        webtoon.scrollViewDidEndScrollingAnimation(webtoon.scrollView)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["j2", "j3"] }
+        #expect(webtoon.chapters.map(\.key) == ["j2", "j3"], "the chapters are \(webtoon.chapters.map(\.key))")
+        await opened.close()
+    }
+
+    /// M2 (T6, protector, born green): after the retry, the user's first real gesture on j2 (a touch, there is nothing to
+    /// move: the screen is at the end) completes it.
+    @Test(.timeLimit(.minutes(2))) func theFirstGestureOnTheNewChapterAfterTheRetryCompletesIt() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "reintentogesto", openAt: 5, gate: gate, window: Self.anIPad, nextPageCount: 5, nextPageSize: Self.shortPagesOfAnIPad
+        )
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await theNewChapterComes(opened, gate: gate)
+        try await Task.sleep(for: .seconds(2))
+        try requireTheTransitionOfTheNewChapterWhole(opened)
+        touchesAndLetsGo(opened)
+        let completed = await completedInHistory(opened.ids[1])
+        #expect(completed, "j2 not completed by the touch; the journal says \(journalLines(opened.ids[1], startingWith: "webtoon:"))")
+        await opened.close()
+    }
+
 }
 }
