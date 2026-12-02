@@ -1155,5 +1155,178 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    // MARK: - SUWA-41 M3: the load of before `setChapter` and the indicator of the load of after
+
+    /// An `adjacentPreloadGate` that holds each call until the test lets that call go (by its number, from 1): `entries`
+    /// says how many calls came in, so a third load that should not start is seen as a third entry.
+    private final class CallGates: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+        private var released: Set<Int> = []
+
+        var entries: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                count += 1
+                let number = count
+                if released.contains(number) {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                waiting[number] = continuation
+                lock.unlock()
+            }
+        }
+
+        func release(_ number: Int) {
+            lock.lock()
+            released.insert(number)
+            let continuation = waiting.removeValue(forKey: number)
+            lock.unlock()
+            continuation?.resume()
+        }
+    }
+
+    /// M3 (T7): a load of the next chapter from before `setChapter` ends while another one, of the chapter `setChapter`
+    /// opened, is going: it must not free the other one's indicator (a third load would start, and the trim could run
+    /// with one half done). Both waits are alive at once: the first one is let go alone.
+    @Test(.timeLimit(.minutes(2))) func aLoadOfTheNextChapterFromBeforeSetChapterDoesNotFreeTheIndicatorOfTheOneGoingOn() async throws {
+        let opened = try await open(mangaKey: "cargaviejasig", startPage: 6, holding: { _ in false }, chain: ["m1", "m2", "m3", "m4"], startKey: "m1")
+        let webtoon = opened.webtoon
+        let gates = CallGates()
+        webtoon.adjacentPreloadGate = { await gates.wait() }
+        try await settle(opened)
+        // m1's end: the next chapter is asked for and its load waits at the gate (call 1)
+        try await scrollsToTheEnd(opened)
+        try await waitUntil { gates.entries >= 1 }
+        try #require(gates.entries == 1, "calls at the gate: \(gates.entries)")
+        try #require(webtoon.isLoadingNext, "the first load is not going on")
+        // the reader opens m2: the load of before no longer counts
+        try preload(opened, "m2")
+        let m2 = try #require(opened.chain.first { $0.key == "m2" })
+        opened.reader.setChapter(m2)
+        opened.reader.loadCurrentChapter()
+        try await waitUntil { webtoon.anchor?.chapterKey == "m2" }
+        try #require(webtoon.anchor?.chapterKey == "m2", "m2 did not open: \(String(describing: webtoon.anchor))")
+        try #require(!webtoon.isLoadingNext, "setChapter did not free the indicator")
+        try #require(gates.entries == 1, "calls at the gate after opening m2: \(gates.entries)")
+        // m2's end: its next chapter is asked for and its load waits too (call 2)
+        try preload(opened, "m3")
+        try await scrollsToTheEnd(opened)
+        try await waitUntil { gates.entries >= 2 }
+        try #require(gates.entries == 2, "calls at the gate: \(gates.entries)")
+        try #require(webtoon.isLoadingNext, "the load of m2's next chapter is not going on")
+        // the first load ends, alone
+        gates.release(1)
+        try await Task.sleep(for: .seconds(2))
+        #expect(webtoon.isLoadingNext, "the load of before setChapter freed the indicator of the one going on")
+        // the end of another scroll does not start a third load
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(1))
+        #expect(gates.entries == 2, "a third load started: \(gates.entries) calls at the gate")
+        // the second load ends: m3 comes in (the first one took the preloaded slot with its own chapter)
+        try preload(opened, "m3")
+        gates.release(2)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["m2", "m3"] }
+        #expect(webtoon.chapters.map(\.key) == ["m2", "m3"], "the chapters are \(webtoon.chapters.map(\.key))")
+        #expect(!webtoon.isLoadingNext, "the indicator is still up after the load ended")
+        await opened.close()
+    }
+
+    /// M3 (T7b, A9): the load of before `setChapter` that comes back after the same chapter was opened again (its pages
+    /// still the old ones while the new ones load) does not put its chapter in: the arrays would say `[n1, n2]` over the
+    /// pages of before.
+    @Test(.timeLimit(.minutes(2))) func aLoadFromBeforeReopeningTheSameChapterDoesNotPutItsChapterIn() async throws {
+        let opened = try await open(mangaKey: "cargaviejamisma", startPage: 6, holding: { _ in false }, chain: ["n1", "n2"], startKey: "n1")
+        let webtoon = opened.webtoon
+        let gates = CallGates()
+        webtoon.adjacentPreloadGate = { await gates.wait() }
+        try await settle(opened)
+        try await scrollsToTheEnd(opened)
+        try await waitUntil { gates.entries >= 1 }
+        try #require(gates.entries == 1 && webtoon.isLoadingNext, "the load did not start: \(gates.entries) calls")
+        // the same chapter is opened again, and its pages are late
+        let n1 = try #require(opened.chain.first { $0.key == "n1" })
+        try preload(opened, "n1")
+        let pagesGate = Gate()
+        webtoon.pagesLoadGate = { await pagesGate.wait() }
+        webtoon.setChapter(n1, startPage: 6)
+        try await Task.sleep(for: .milliseconds(300))
+        try #require(webtoon.chapters.map(\.key) == ["n1"] && opened.sections == 1, "\(webtoon.chapters.map(\.key)), \(opened.sections) sections")
+        // the load of before comes back with its chapter
+        try preload(opened, "n2")
+        gates.release(1)
+        try await Task.sleep(for: .seconds(2))
+        #expect(webtoon.chapters.map(\.key) == ["n1"], "the load of before put its chapter in: \(webtoon.chapters.map(\.key))")
+        #expect(opened.sections == 1, "the collection has \(opened.sections) sections")
+        // the pages of the reopened chapter come: it reads and brings its next one in as any other
+        try preload(opened, "n1")
+        await pagesGate.open()
+        webtoon.pagesLoadGate = nil
+        try await waitUntil { webtoon.anchor?.chapterKey == "n1" }
+        try #require(webtoon.anchor?.chapterKey == "n1", "n1 did not open again: \(String(describing: webtoon.anchor))")
+        try await settle(opened)
+        try preload(opened, "n2")
+        try await scrollsToTheEnd(opened)
+        try await waitUntil { gates.entries >= 2 }
+        try #require(gates.entries == 2, "calls at the gate: \(gates.entries)")
+        gates.release(2)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["n1", "n2"] }
+        #expect(webtoon.chapters.map(\.key) == ["n1", "n2"], "the chapters are \(webtoon.chapters.map(\.key))")
+        await opened.close()
+    }
+
+    /// M3 (T8): the same as T7 with the previous chapter (the top of the chapter: `isLoadingPrevious`).
+    @Test(.timeLimit(.minutes(2))) func aLoadOfThePreviousChapterFromBeforeSetChapterDoesNotFreeTheIndicatorOfTheOneGoingOn() async throws {
+        let opened = try await open(mangaKey: "cargaviejaprev", startPage: 6, holding: { _ in false }, chain: ["p1", "p2", "p3", "p4"], startKey: "p3")
+        let webtoon = opened.webtoon
+        let gates = CallGates()
+        webtoon.adjacentPreloadGate = { await gates.wait() }
+        try await settle(opened)
+        // p3's top: the previous chapter is asked for and its load waits at the gate (call 1)
+        try userScrolls(opened, toRow: 0, section: 0, at: 0.6)
+        try await waitUntil { gates.entries >= 1 }
+        try #require(gates.entries == 1, "calls at the gate: \(gates.entries)")
+        try #require(webtoon.isLoadingPrevious, "the first load is not going on")
+        // the reader opens p2: the load of before no longer counts
+        try preload(opened, "p2")
+        let p2 = try #require(opened.chain.first { $0.key == "p2" })
+        opened.reader.setChapter(p2)
+        opened.reader.loadCurrentChapter()
+        try await waitUntil { webtoon.anchor?.chapterKey == "p2" }
+        try #require(webtoon.anchor?.chapterKey == "p2", "p2 did not open: \(String(describing: webtoon.anchor))")
+        try #require(!webtoon.isLoadingPrevious, "setChapter did not free the indicator")
+        try #require(gates.entries == 1, "calls at the gate after opening p2: \(gates.entries)")
+        // p2's top: its previous chapter is asked for and its load waits too (call 2)
+        try preload(opened, "p1")
+        try userScrolls(opened, toRow: 0, section: 0, at: 0.6)
+        try await waitUntil { gates.entries >= 2 }
+        try #require(gates.entries == 2, "calls at the gate: \(gates.entries)")
+        try #require(webtoon.isLoadingPrevious, "the load of p2's previous chapter is not going on")
+        // the first load ends, alone
+        gates.release(1)
+        try await Task.sleep(for: .seconds(2))
+        #expect(webtoon.isLoadingPrevious, "the load of before setChapter freed the indicator of the one going on")
+        // the end of another scroll up there does not start a third load
+        try userScrolls(opened, toRow: 0, section: 0, at: 0.6)
+        try await Task.sleep(for: .seconds(1))
+        #expect(gates.entries == 2, "a third load started: \(gates.entries) calls at the gate")
+        // the second load ends: p1 comes in
+        try preload(opened, "p1")
+        gates.release(2)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["p1", "p2"] }
+        #expect(webtoon.chapters.map(\.key) == ["p1", "p2"], "the chapters are \(webtoon.chapters.map(\.key))")
+        #expect(!webtoon.isLoadingPrevious, "the indicator is still up after the load ended")
+        await opened.close()
+    }
+
 }
 }
