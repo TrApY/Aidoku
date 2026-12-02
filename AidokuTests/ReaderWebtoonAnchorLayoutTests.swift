@@ -1034,17 +1034,28 @@ extension ImagePipelineSwappingTests {
     /// R3-H2: j1 (17 pages) with its final transition whole on screen; then the reader is told j2 (40 pages), which opens
     /// at `openAt`, and its pages are held: until they come `chapters` is [j2] and the pages, the collection and the toolbar
     /// are j1's.
-    private func theNewChapterLoadingOverTheEndOfTheOld(_ mangaKey: String, openAt: Int, gate: Gate) async throws -> Opened {
+    /// SUWA-41 M2 (A7): `chain`, `window`, and the number and size of j2's pages can be others (defaults: as before).
+    private func theNewChapterLoadingOverTheEndOfTheOld(
+        _ mangaKey: String,
+        openAt: Int,
+        gate: Gate,
+        chain: [String] = ["j1", "j2"],
+        window: CGSize = CGSize(width: 402, height: 874),
+        nextPageCount: Int = 40,
+        nextPageSize: (@Sendable (String, Int) -> CGSize)? = nil
+    ) async throws -> Opened {
         let opened = try await open(
-            mangaKey: mangaKey, startPage: 16, holding: { _ in false }, chain: ["j1", "j2"], startKey: "j1", pageCount: 17
+            mangaKey: mangaKey, startPage: 16, holding: { _ in false }, chain: chain, startKey: "j1", windowSize: window, pageCount: 17
         )
         let webtoon = opened.webtoon
         try await scrollsToTheEnd(opened)
         try await Task.sleep(for: .seconds(2))
         let next = try #require(opened.chain.first { $0.key == "j2" })
-        await DataRepositories.shared.history.savePage(PageSave(chapter: opened.ids[1], page: openAt, totalPages: 40))
+        await DataRepositories.shared.history.savePage(PageSave(chapter: opened.ids[1], page: openAt, totalPages: nextPageCount))
         webtoon.viewModel.preloadedChapter = next
-        webtoon.viewModel.preloadedPages = try Self.pages(sourceKey: opened.sourceKey, chapterKey: "j2", in: opened.directory, count: 40)
+        webtoon.viewModel.preloadedPages = try Self.pages(
+            sourceKey: opened.sourceKey, chapterKey: "j2", in: opened.directory, count: nextPageCount, size: nextPageSize
+        )
         webtoon.pagesLoadGate = { await gate.wait() }
         opened.reader.setChapter(next)
         opened.reader.loadCurrentChapter()
