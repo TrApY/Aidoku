@@ -155,7 +155,8 @@ extension ReaderCompletion {
         }
 
         /// A new page report of the chapter (the transition after the last page is `total + 1`, the one before the
-        /// first page is 0).
+        /// first page is 0). `goingDown`: the screen is lower in the chapter than the one the descent started on, at the
+        /// first gesture (SUWA-41 M1).
         mutating func report(page raw: Int, goingDown: Bool = false) {
             let page = max(1, raw)
             defer { last = page }
@@ -166,6 +167,16 @@ extension ReaderCompletion {
                     reached = page
                 } else {
                     jump = Jump(from: 0, to: page)
+                }
+                return
+            }
+            // SUWA-41 M1 (JoTa, 2-dic: J1 a): the screen the descent starts on already had the middle on `screenMiddle` (the
+            // final transition, with short pages): going down from it is going down, as if the pages had been read one by
+            // one. Touching, going up, or not having gone down yet neither raises what was reached nor breaks the
+            // descent (going down later still counts). A page further down than the middle follows the margin.
+            if let screenMiddle, page <= screenMiddle {
+                if goingDown {
+                    self.reached = max(reached, page)
                 }
                 return
             }

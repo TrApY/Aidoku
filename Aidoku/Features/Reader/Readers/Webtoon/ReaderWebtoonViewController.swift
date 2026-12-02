@@ -113,6 +113,8 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// coordinates, so a layout that moves the offset (pages above measured, a chapter put in above or trimmed) does not
     /// move it. The screen «went down» when that gap is smaller than this one by more than a point.
     private var screenGapAtTheFirstGesture: CGFloat?
+    /// The page the screen was on was told again when it first went down from the one of the first gesture (SUWA-41 M1, A2).
+    private var screenWentDownTold = false
     /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
     /// there yet: it is made when they are (SUWA-39 R3-H2).
     private var infiniteLoadSkipped = false
@@ -499,6 +501,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         screenReachPending = false
         // the page in the middle of the screen and where the screen is, taken now, before anything moves (SUWA-41 M1)
         screenGapAtTheFirstGesture = gapToTheEndOfTheChapter()
+        screenWentDownTold = false
         delegate?.webtoonScreenShows(upToPage: page, middle: screenMiddlePage())
     }
 
@@ -1034,6 +1037,13 @@ extension ReaderWebtoonViewController {
                     pageReports.reset()
                 }
             }
+        }
+
+        // the screen goes down from the one of the first gesture: the page it is on is told again, because what was told
+        // before (going up, or touching) did not count and the same page is not told twice (SUWA-41 M1, A2)
+        if movedByUser, !screenWentDownTold, screenWentDownSinceTheFirstGesture {
+            screenWentDownTold = true
+            pageReports.reset()
         }
 
         // the page is the anchor's: the content moving without the user tells nothing (SUWA-19); with it, where in
@@ -1831,6 +1841,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         loadingPrevious = false
         screenReachPending = false
         screenGapAtTheFirstGesture = nil
+        screenWentDownTold = false
         infiniteLoadSkipped = false
         completionWaitsForGesture = false
         self.chapter = chapter
