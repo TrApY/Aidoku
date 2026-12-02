@@ -1608,5 +1608,33 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+
+    // MARK: - SUWA-41 ronda 2
+
+    /// The user drags the content `points` down the chapter (the screen goes down) and lets go.
+    private func userGoesDown(_ opened: Opened, points: CGFloat) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(CGPoint(x: 0, y: webtoon.collectionNode.contentOffset.y + points), animated: false)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// H1: 8 pages of 120 pt on an iPad, opened at the 5th (total − 3): the middle of the screen is in the final transition
+    /// (page 9), which is not whole. Going down 100 pt completes the chapter as it does from the 6th (T1): the page report
+    /// of the transition counts as if it came from the last page.
+    @Test(.timeLimit(.minutes(2))) func goingDownFromAnOpeningScreenThreePagesFromTheEndWithTheMiddleInTheTransitionCompletesTheChapter() async throws {
+        let opened = try await aShortChapterOnAnIPad("centroentransiciontres", pageCount: 8, startPage: 5, pageHeight: 120)
+        let middle = opened.webtoon.screenMiddlePage()
+        try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
+        let chapterId = opened.ids[0]
+        userGoesDown(opened, points: 100)
+        try await Task.sleep(for: .seconds(2))
+        let completed = await completedInHistory(chapterId)
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(completed, "not completed; the journal says \(notes); at page \(opened.reader.currentPage)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa").isEmpty, "\(notes)")
+        await opened.close()
+    }
+
 }
 }
