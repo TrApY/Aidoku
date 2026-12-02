@@ -1042,14 +1042,17 @@ extension ImagePipelineSwappingTests {
         chain: [String] = ["j1", "j2"],
         window: CGSize = CGSize(width: 402, height: 874),
         nextPageCount: Int = 40,
-        nextPageSize: (@Sendable (String, Int) -> CGSize)? = nil
+        nextPageSize: (@Sendable (String, Int) -> CGSize)? = nil,
+        oldEndOnScreen: Bool = true
     ) async throws -> Opened {
         let opened = try await open(
-            mangaKey: mangaKey, startPage: 16, holding: { _ in false }, chain: chain, startKey: "j1", windowSize: window, pageCount: 17
+            mangaKey: mangaKey, startPage: oldEndOnScreen ? 16 : 3, holding: { _ in false }, chain: chain, startKey: "j1", windowSize: window, pageCount: 17
         )
         let webtoon = opened.webtoon
-        try await scrollsToTheEnd(opened)
-        try await Task.sleep(for: .seconds(2))
+        if oldEndOnScreen {
+            try await scrollsToTheEnd(opened)
+            try await Task.sleep(for: .seconds(2))
+        }
         let next = try #require(opened.chain.first { $0.key == "j2" })
         await DataRepositories.shared.history.savePage(PageSave(chapter: opened.ids[1], page: openAt, totalPages: nextPageCount))
         webtoon.viewModel.preloadedChapter = next
@@ -1067,7 +1070,7 @@ extension ImagePipelineSwappingTests {
         let transition = try opened.frame(row: last, section: 0)
         let viewport = CGRect(origin: webtoon.collectionNode.contentOffset, size: webtoon.collectionNode.bounds.size)
         try #require(
-            transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1,
+            !oldEndOnScreen || (transition.minY >= viewport.minY - 1 && transition.maxY <= viewport.maxY + 1),
             "the old final transition is not whole on screen: \(transition) in \(viewport)"
         )
         return opened
@@ -1651,6 +1654,29 @@ extension ImagePipelineSwappingTests {
         let notes = journalLines(chapterId, startingWith: "webtoon:")
         #expect(completed, "not completed; the journal says \(notes); at page \(opened.reader.currentPage)")
         #expect(journalLines(chapterId, startingWith: "webtoon: no completa").isEmpty, "\(notes)")
+        await opened.close()
+    }
+
+    /// H3: an auto scroll that was already going when `setChapter` was called (the keyboard shortcut of the next chapter
+    /// does not stop it) is still going when the pages of the new chapter come: it takes the screen to the end of j2
+    /// (one page of 50 pt, all of it on screen) and completes it there, as it would have with no wait for the pages.
+    @Test(.timeLimit(.minutes(2))) func anAutoScrollGoingWhenTheNewChapterLoadsCompletesItAtItsEnd() async throws {
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "autoscrollenmarcha", openAt: 1, gate: gate, nextPageCount: 1, nextPageSize: { _, _ in CGSize(width: 402, height: 50) },
+            oldEndOnScreen: false
+        )
+        let webtoon = opened.webtoon
+        webtoon.toggleAutoScroll()
+        // the end of a scroll while the pages come: skipped, to be made again when they come
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try #require(webtoon.isAutoScrolling, "the auto scroll stopped before the pages came")
+        try await theNewChapterComes(opened, gate: gate)
+        let completed = await completedInHistory(opened.ids[1], seconds: 8)
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(completed, "j2 not completed at the end of the auto scroll; the journal says \(notes); auto scroll \(webtoon.isAutoScrolling)")
+        webtoon.stopAutoScroll()
         await opened.close()
     }
 
