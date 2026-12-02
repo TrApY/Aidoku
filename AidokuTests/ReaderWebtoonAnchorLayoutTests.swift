@@ -1636,5 +1636,23 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    /// H2: the first frame of a drag that moves the screen less than 1 pt does not note «webtoon: no completa, sin bajada»
+    /// (the report of the transition, ignored because the screen has not gone down yet, completes nothing and notes
+    /// nothing); going down after it completes the chapter.
+    @Test(.timeLimit(.minutes(2))) func aDragThatMovesLessThanAPointFirstNotesNoRefusalAndGoingDownCompletes() async throws {
+        let opened = try await openedWithTheMiddleInTheTransition("arrastremenosdeunpunto")
+        let webtoon = opened.webtoon
+        let chapterId = opened.ids[0]
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(CGPoint(x: 0, y: webtoon.collectionNode.contentOffset.y + 0.5), animated: false)
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let completed = await completedInHistory(chapterId)
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(completed, "not completed; the journal says \(notes); at page \(opened.reader.currentPage)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa").isEmpty, "\(notes)")
+        await opened.close()
+    }
+
 }
 }
