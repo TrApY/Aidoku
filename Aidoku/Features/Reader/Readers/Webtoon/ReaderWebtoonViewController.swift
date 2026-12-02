@@ -98,6 +98,13 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// Tests (SUWA-39 R2): awaited by `setChapter` before the pages of the new chapter are asked for: until it comes
     /// back the reader still has the pages of the chapters before.
     var pagesLoadGate: (() async -> Void)?
+    /// Tests (SUWA-41 M3): awaited by `appendNextChapter` and `prependPreviousChapter` once they know there is a chapter
+    /// to bring in and no one else is bringing it, right before its pages are asked for: one that never comes back
+    /// stands for a load that is still going.
+    var adjacentPreloadGate: (() async -> Void)?
+    /// Tests (SUWA-41 M3): whether a load of the next / the previous chapter is going on.
+    var isLoadingNext: Bool { loadingNext }
+    var isLoadingPrevious: Bool { loadingPrevious }
     /// The screen the chapter opened at (or the slider dropped the user at) still has to tell the pages it shows: the
     /// user has not moved yet (SUWA-39 R2-I1).
     private var screenReachPending = false
@@ -1401,6 +1408,7 @@ extension ReaderWebtoonViewController {
     func prependPreviousChapter() async {
         guard let prevChapter = delegate?.getPreviousChapter() else { return }
         guard !chapters.contains(prevChapter) else { return }
+        await adjacentPreloadGate?()
         // hold our own reference
         let preloadedPages = await viewModel.preload(chapter: prevChapter)
 
@@ -1466,6 +1474,7 @@ extension ReaderWebtoonViewController {
     func appendNextChapter() async {
         guard let nextChapter = delegate?.getNextChapter() else { return }
         guard !chapters.contains(nextChapter) else { return }
+        await adjacentPreloadGate?()
         let preloadedPages = await viewModel.preload(chapter: nextChapter)
 
         // check if pages failed to load
