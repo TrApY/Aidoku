@@ -1917,7 +1917,8 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                 infiniteLoadSkipped = false
                 // the end of the scroll or the tap that was skipped was on the chapter before: it still adds and trims, but
                 // nothing completes this chapter until the user does something on it (SUWA-41 M2)
-                completionWaitsForGesture = true
+                // (an auto scroll already going is that gesture, as starting one is: SUWA-41 H3)
+                completionWaitsForGesture = !(isAutoScrolling && !autoScrollPausedForUserInteraction)
                 if infinite, !isChangingSections, !isUserTouching {
                     checkInfiniteLoad(completing: false)
                 }
