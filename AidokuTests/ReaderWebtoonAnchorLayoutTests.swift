@@ -1661,6 +1661,9 @@ extension ImagePipelineSwappingTests {
     /// does not stop it) is still going when the pages of the new chapter come: it takes the screen down j2 (two pages
     /// of 700 pt, more than a screen) to its end and completes it there, as it would have with no wait for the pages.
     @Test(.timeLimit(.minutes(2))) func anAutoScrollGoingWhenTheNewChapterLoadsCompletesItAtItsEnd() async throws {
+        // the auto scroll button is on (with it off, the reader stops the auto scroll at the next page report)
+        UserDefaults.standard.set(true, forKey: "Reader.autoScroll")
+        defer { UserDefaults.standard.removeObject(forKey: "Reader.autoScroll") }
         let gate = Gate()
         let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
             "autoscrollenmarcha", openAt: 1, gate: gate, nextPageCount: 2, nextPageSize: { _, _ in CGSize(width: 402, height: 700) },
