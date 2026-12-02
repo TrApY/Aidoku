@@ -1478,5 +1478,135 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    // MARK: - SUWA-41 M1: going down from an opening screen whose middle is already in the final transition
+
+    /// 8 pages of 150 pt on an iPad, opened at the 6th (total − 2): the screen shows down to the end, the middle of it in
+    /// the final transition, which is not whole yet.
+    private func openedWithTheMiddleInTheTransition(_ mangaKey: String, pageHeight: CGFloat = 150, transitionWhole: Bool = false) async throws -> Opened {
+        let opened = try await aShortChapterOnAnIPad(mangaKey, pageCount: 8, startPage: 6, pageHeight: pageHeight, transitionWhole: transitionWhole)
+        let middle = opened.webtoon.screenMiddlePage()
+        try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
+        return opened
+    }
+
+    /// The user drags the content `points` up the chapter (the content goes down: the screen goes up) and lets go.
+    private func userGoesUp(_ opened: Opened, points: CGFloat) {
+        let webtoon = opened.webtoon
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollView.setContentOffset(CGPoint(x: 0, y: webtoon.collectionNode.contentOffset.y - points), animated: false)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+    }
+
+    /// M1 (T1, J1 a): going down from the screen it opened at, whose middle is in the final transition, completes the
+    /// chapter as if it had been read page by page.
+    @Test(.timeLimit(.minutes(2))) func goingDownFromAnOpeningScreenWhoseMiddleIsInTheTransitionCompletesTheChapter() async throws {
+        let opened = try await openedWithTheMiddleInTheTransition("centroentransicion")
+        let chapterId = opened.ids[0]
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let completed = await completedInHistory(chapterId)
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(completed, "not completed; the journal says \(notes); at page \(opened.reader.currentPage)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: no completa").isEmpty, "\(notes)")
+        await opened.close()
+    }
+
+    /// M1 (T1b, A1, protector): the page above the screen grows after the first gesture (re-measured), which moves the
+    /// offset by more than the 30 pt the user then goes up; the user then goes up 30 pt: the screen did not go down,
+    /// whatever the offset says, and nothing is completed.
+    @Test(.timeLimit(.minutes(2))) func theScreenGoingUpWhilePagesAboveItGrowDoesNotCountAsGoingDown() async throws {
+        let opened = try await open(
+            mangaKey: "centrocrecenarriba", startPage: 6, holding: { name in (0..<5).contains { name == "h1-\($0).png" } },
+            chain: ["h1"], startKey: "h1", windowSize: Self.anIPad, pageCount: 8,
+            pageSize: { _, index in CGSize(width: 768, height: index < 5 ? 1800 : 150) }
+        )
+        let webtoon = opened.webtoon
+        let chapterId = opened.ids[0]
+        let middle = webtoon.screenMiddlePage()
+        try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
+        // the first gesture: the finger is down, nothing has moved
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        let before = try opened.frame(row: 5, section: 0).height
+        let offsetBefore = webtoon.collectionNode.contentOffset.y
+        // the page above the screen (the one the reader loads there) comes and grows
+        opened.loader.release()
+        try await waitUntil { try opened.frame(row: 5, section: 0).height > before + 100 }
+        let after = try opened.frame(row: 5, section: 0).height
+        try #require(after > before + 100, "page 5 did not grow: \(before) → \(after)")
+        let offsetAfter = webtoon.collectionNode.contentOffset.y
+        try #require(offsetAfter > offsetBefore + 100, "the pages above growing did not move the offset: \(offsetBefore) → \(offsetAfter)")
+        // the user goes up 30 pt and lets go
+        webtoon.scrollView.setContentOffset(CGPoint(x: 0, y: webtoon.collectionNode.contentOffset.y - 30), animated: false)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by going up 30 pt; the journal says \(notes)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// M1 (T2): with the next chapter loaded below, going down from that screen to the transition tells its page, and
+    /// that completes the first chapter (by the page report, not by changing chapters); going on to the next chapter's
+    /// first page keeps it so.
+    @Test(.timeLimit(.minutes(2))) func goingDownFromTheOpeningScreenWithTheNextChapterLoadedCompletesTheFirstChapter() async throws {
+        let opened = try await open(
+            mangaKey: "centrotransicionsig", startPage: 6, holding: { _ in false }, chain: ["h1", "h2"], startKey: "h1",
+            windowSize: Self.anIPad, pageCount: 8, pageSize: { _, _ in CGSize(width: 768, height: 150) }
+        )
+        let webtoon = opened.webtoon
+        let middle = webtoon.screenMiddlePage()
+        try #require(middle == 9, "the middle of the opening screen is on page \(String(describing: middle)), not in the final transition (9)")
+        try preload(opened, "h2")
+        // the first gesture, a touch that moves nothing: the end of it brings h2 in below
+        try await settle(opened)
+        try await waitUntil(seconds: 10) { webtoon.chapters.map(\.key) == ["h1", "h2"] }
+        try #require(webtoon.chapters.map(\.key) == ["h1", "h2"], "the chapters are \(webtoon.chapters.map(\.key))")
+        // down to h1's transition: its page (9) is told, going down
+        let transition = webtoon.collectionNode.numberOfItems(inSection: 0) - 1
+        try userScrolls(opened, toRow: transition, section: 0, at: 0.5)
+        try await Task.sleep(for: .milliseconds(500))
+        try #require(opened.reader.chapter.key == "h1", "the reader is in \(opened.reader.chapter.key)")
+        let completedByTheReport = await completedInHistory(opened.ids[0])
+        #expect(completedByTheReport, "h1 not completed by its transition's page report; the journal says \(journalLines(opened.ids[0], startingWith: "webtoon:"))")
+        // and on to h2's first page
+        try await readsDown(opened, rows: [1], section: 1)
+        try await Task.sleep(for: .seconds(1))
+        try #require(opened.reader.chapter.key == "h2", "the reader is in \(opened.reader.chapter.key)")
+        #expect(await completedInHistory(opened.ids[0]), "h1 not completed")
+        #expect(journalLines(opened.ids[0], startingWith: "webtoon: no completa").isEmpty)
+        await opened.close()
+    }
+
+    /// M1 (T3, protector of the direction): pages of 60 pt, the whole final transition on the opening screen and the
+    /// middle of the screen in it: going UP 30 pt and letting go does not complete the chapter. It kills the mutant that
+    /// takes the page the middle was on as going down whatever the direction.
+    @Test(.timeLimit(.minutes(2))) func goingUpFromAnOpeningScreenWhoseMiddleIsInTheTransitionDoesNotComplete() async throws {
+        let opened = try await openedWithTheMiddleInTheTransition("subirnocompleta", pageHeight: 60, transitionWhole: true)
+        let chapterId = opened.ids[0]
+        userGoesUp(opened, points: 30)
+        try await Task.sleep(for: .seconds(2))
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(await storedProgress(chapterId).completed == false, "completed by going up 30 pt; the journal says \(notes)")
+        #expect(journalLines(chapterId, startingWith: "webtoon: transición final").isEmpty, "the end was noted: \(notes)")
+        await opened.close()
+    }
+
+    /// M1 (T3b, A2): going up 30 pt completes nothing, and going down for real to the whole transition afterwards does
+    /// (going up did not break the descent for the whole session). Run on the screen of T1, whose final transition is
+    /// not whole at the opening: with it whole there (T3) there is no lower screen to go down to.
+    @Test(.timeLimit(.minutes(2))) func goingUpAndThenDownToTheWholeTransitionCompletesTheChapter() async throws {
+        let opened = try await openedWithTheMiddleInTheTransition("subirybajar")
+        let chapterId = opened.ids[0]
+        userGoesUp(opened, points: 30)
+        try await Task.sleep(for: .seconds(1))
+        #expect(await storedProgress(chapterId).completed == false, "completed by going up 30 pt")
+        try await scrollsToTheEnd(opened)
+        try await Task.sleep(for: .seconds(2))
+        let completed = await completedInHistory(chapterId)
+        let notes = journalLines(chapterId, startingWith: "webtoon:")
+        #expect(completed, "not completed after going down; the journal says \(notes); at page \(opened.reader.currentPage)")
+        await opened.close()
+    }
+
 }
 }
