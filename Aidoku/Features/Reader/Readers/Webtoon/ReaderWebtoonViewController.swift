@@ -111,6 +111,11 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
     /// there yet: it is made when they are (SUWA-39 R3-H2).
     private var infiniteLoadSkipped = false
+    /// The check of the end that `setChapter` made again when the pages of the new chapter came was for a gesture on the
+    /// chapter before, not on this one: until the user's first gesture on it (a drag, a page-turn tap, the auto scroll,
+    /// the slider) nothing completes it or is noted about it, whichever check of the end (the retry itself, or the one at
+    /// the end of a change of sections it started) finds its end on screen (SUWA-41 M2, A6).
+    private var completionWaitsForGesture = false
     private var dictionaryOverlayTapHandler: ((String, String, CGRect, [CGRect]) -> Void)?
     private var dictionaryOverlayInteractionMode: DictionaryOverlayInteractionMode = .none
 
@@ -805,6 +810,7 @@ extension ReaderWebtoonViewController {
 
     private func startAutoScroll() {
         guard !isAutoScrolling else { return }
+        completionWaitsForGesture = false
         noteScreenReach()
 
         isAutoScrolling = true
@@ -883,6 +889,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Scroll View Delegate
 extension ReaderWebtoonViewController {
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        completionWaitsForGesture = false
         noteScreenReach()
         userIsScrolling = true
         turningPage = false
@@ -1229,7 +1236,8 @@ extension ReaderWebtoonViewController {
     }
 
     // check if at the top or bottom to append the next/prev chapter
-    func checkInfiniteLoad() {
+    /// `completing`: false makes everything but the completion of the chapter (SUWA-41 M2, D2).
+    func checkInfiniteLoad(completing: Bool = true) {
         // the sections are changing: what this looks at (the pages under the screen, the chapter's end) is not there
         // yet (SUWA-39 A1)
         guard !isChangingSections else { return }
@@ -1262,6 +1270,8 @@ extension ReaderWebtoonViewController {
         // mark the current chapter completed at the end of its own section, which isn't
         // necessarily the last one now that the next chapter can be appended early
         if
+            completing,
+            !completionWaitsForGesture,
             let chapter,
             let chapterIndex = chapters.firstIndex(of: chapter),
             let chapterPages = pages[safe: chapterIndex],
@@ -1655,6 +1665,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
     func moveLeft() {
+        completionWaitsForGesture = false
         noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
@@ -1672,6 +1683,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func moveRight() {
+        completionWaitsForGesture = false
         noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
@@ -1689,6 +1701,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func sliderMoved(value: CGFloat) {
+        completionWaitsForGesture = false
         isSliding = true
 
         // get slider area
@@ -1761,6 +1774,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         loadingPrevious = false
         screenReachPending = false
         infiniteLoadSkipped = false
+        completionWaitsForGesture = false
         self.chapter = chapter
         // a new chapter: its first page is reported even if it has the number the last one had
         pageReports.reset()
@@ -1832,8 +1846,11 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             // the check of the end that the old pages made impossible is made now (SUWA-39 R3-H2)
             if infiniteLoadSkipped {
                 infiniteLoadSkipped = false
+                // the end of the scroll or the tap that was skipped was on the chapter before: it still adds and trims, but
+                // nothing completes this chapter until the user does something on it (SUWA-41 M2)
+                completionWaitsForGesture = true
                 if infinite, !isChangingSections, !isUserTouching {
-                    checkInfiniteLoad()
+                    checkInfiniteLoad(completing: false)
                 }
             }
         }
