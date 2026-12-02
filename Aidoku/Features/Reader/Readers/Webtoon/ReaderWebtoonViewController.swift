@@ -1245,9 +1245,14 @@ extension ReaderWebtoonViewController {
             let topPath = getCurrentPagePath(pos: .top)
             if topPath == nil || (topPath?.section == 0 && topPath?.row == 0) {
                 loadingPrevious = true
+                // a load that comes back after `setChapter` was made for the chapters before: the indicator is no longer
+                // its (SUWA-41 M3)
+                let generation = sectionGeneration
                 Task {
-                    await prependPreviousChapter()
-                    loadingPrevious = false
+                    await prependPreviousChapter(generation: generation)
+                    if generation == sectionGeneration {
+                        loadingPrevious = false
+                    }
                 }
             }
         }
@@ -1292,9 +1297,13 @@ extension ReaderWebtoonViewController {
 
             if atEnd || withinPreloadRange {
                 loadingNext = true
+                // (SUWA-41 M3, as above)
+                let generation = sectionGeneration
                 Task {
-                    await appendNextChapter()
-                    loadingNext = false
+                    await appendNextChapter(generation: generation)
+                    if generation == sectionGeneration {
+                        loadingNext = false
+                    }
                 }
             }
         }
@@ -1405,7 +1414,10 @@ extension ReaderWebtoonViewController {
     }
 
     /// Prepend the previous chapter's pages
-    func prependPreviousChapter() async {
+    /// `generation`: the stretch of chapters (`setChapter`) the load was asked for in; a load of a stretch before the
+    /// current one puts nothing in (SUWA-41 M3, A9).
+    func prependPreviousChapter(generation: Int? = nil) async {
+        let loadGeneration = generation ?? sectionGeneration
         guard let prevChapter = delegate?.getPreviousChapter() else { return }
         guard !chapters.contains(prevChapter) else { return }
         await adjacentPreloadGate?()
@@ -1416,6 +1428,9 @@ extension ReaderWebtoonViewController {
         if preloadedPages.isEmpty {
             return
         }
+        // `setChapter` came while the pages were loading: the chapters are others, and this one goes in over pages that
+        // are not its neighbors (SUWA-41 M3, A9)
+        guard loadGeneration == sectionGeneration else { return }
 
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
@@ -1423,7 +1438,7 @@ extension ReaderWebtoonViewController {
             if Task.isCancelled { return }
         }
         // the wait was long: the chapter may be in already, or no longer be the previous one (SUWA-39 R2-m4)
-        guard delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
+        guard loadGeneration == sectionGeneration, delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
@@ -1471,7 +1486,8 @@ extension ReaderWebtoonViewController {
     }
 
     /// Append the next chapter's pages
-    func appendNextChapter() async {
+    func appendNextChapter(generation: Int? = nil) async {
+        let loadGeneration = generation ?? sectionGeneration
         guard let nextChapter = delegate?.getNextChapter() else { return }
         guard !chapters.contains(nextChapter) else { return }
         await adjacentPreloadGate?()
@@ -1481,6 +1497,8 @@ extension ReaderWebtoonViewController {
         if preloadedPages.isEmpty {
             return
         }
+        // (SUWA-41 M3, A9, as in `prependPreviousChapter`)
+        guard loadGeneration == sectionGeneration else { return }
 
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
@@ -1488,7 +1506,7 @@ extension ReaderWebtoonViewController {
             if Task.isCancelled { return }
         }
         // the wait was long: the chapter may be in already, or no longer be the next one (SUWA-39 R2-m4)
-        guard delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
+        guard loadGeneration == sectionGeneration, delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
