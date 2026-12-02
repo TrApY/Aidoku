@@ -156,11 +156,14 @@ extension ReaderCompletion {
 
         /// A new page report of the chapter (the transition after the last page is `total + 1`, the one before the
         /// first page is 0). `goingDown`: the screen is lower in the chapter than the one the descent started on, at the
-        /// first gesture (SUWA-41 M1).
-        mutating func report(page raw: Int, goingDown: Bool = false) {
+        /// first gesture (SUWA-41 M1). Returns whether the page was taken as the screen going down from the one the
+        /// descent started on (the page of its middle, going down): the reader then counts the report as coming from the
+        /// last page (SUWA-41 H1).
+        @discardableResult
+        mutating func report(page raw: Int, goingDown: Bool = false) -> Bool {
             let page = max(1, raw)
             defer { last = page }
-            guard jump == nil else { return }
+            guard jump == nil else { return false }
             guard let reached else {
                 // nothing opened it: going down from the previous chapter it shows its first page or the next one
                 if page <= Self.margin {
@@ -168,7 +171,7 @@ extension ReaderCompletion {
                 } else {
                     jump = Jump(from: 0, to: page)
                 }
-                return
+                return false
             }
             // SUWA-41 M1 (JoTa, 2-dic: J1 a): the screen the descent starts on already had the middle on `screenMiddle` (the
             // final transition, with short pages): going down from it is going down, as if the pages had been read one by
@@ -178,13 +181,14 @@ extension ReaderCompletion {
                 if goingDown {
                     self.reached = max(reached, page)
                 }
-                return
+                return goingDown
             }
             if page <= reached + Self.margin {
                 self.reached = max(reached, page)
             } else {
                 jump = Jump(from: last, to: page)
             }
+            return false
         }
 
         /// The screen the descent starts on (the one the chapter opened at, or the slider dropped the user at) shows

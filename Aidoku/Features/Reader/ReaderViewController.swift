@@ -1409,15 +1409,17 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
 
     /// The webtoon reported `page` of the chapter being read: the slider starts a new descent there, anything else
     /// goes on with the one it had (SUWA-39 B1).
-    private func noteWebtoonPage(_ page: Int, totalPages: Int) {
+    /// Returns whether the report was taken as the screen going down from the one the descent started on (SUWA-41 H1).
+    @discardableResult
+    private func noteWebtoonPage(_ page: Int, totalPages: Int) -> Bool {
         if isSliderJump {
             webtoonDescents[chapter.key] = .init(startingAt: min(max(1, page), totalPages))
             webtoonRefusalsNoted.remove(chapter.key)
-        } else {
-            // whether the screen went down from the one of the first gesture is the webtoon's to say (SUWA-41 M1)
-            let goingDown = (reader as? ReaderWebtoonViewController)?.screenWentDownSinceTheFirstGesture ?? false
-            webtoonDescents[chapter.key, default: .init()].report(page: page, goingDown: goingDown)
+            return false
         }
+        // whether the screen went down from the one of the first gesture is the webtoon's to say (SUWA-41 M1)
+        let goingDown = (reader as? ReaderWebtoonViewController)?.screenWentDownSinceTheFirstGesture ?? false
+        return webtoonDescents[chapter.key, default: .init()].report(page: page, goingDown: goingDown)
     }
 
     /// The screen the webtoon opened the chapter at (or the slider dropped the user at) shows the pages down to
@@ -1483,9 +1485,10 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             toolbarView.updateSliderPosition()
             return
         }
-        let previousPage = currentPage
-        if reader is ReaderWebtoonViewController {
-            noteWebtoonPage(pages.lowerBound, totalPages: totalPages)
+        var previousPage = currentPage
+        if reader is ReaderWebtoonViewController, noteWebtoonPage(pages.lowerBound, totalPages: totalPages) {
+            // the screen opened with its middle in the transition and went down: as if it came from the last page (SUWA-41 H1)
+            previousPage = totalPages
         }
 
         updateDescriptionButton(pages: pages)
