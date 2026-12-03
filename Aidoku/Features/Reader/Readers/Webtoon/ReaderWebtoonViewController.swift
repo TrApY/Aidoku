@@ -98,12 +98,31 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     /// Tests (SUWA-39 R2): awaited by `setChapter` before the pages of the new chapter are asked for: until it comes
     /// back the reader still has the pages of the chapters before.
     var pagesLoadGate: (() async -> Void)?
+    /// Tests (SUWA-41 M3): awaited by `appendNextChapter` and `prependPreviousChapter` once they know there is a chapter
+    /// to bring in and no one else is bringing it, right before its pages are asked for: one that never comes back
+    /// stands for a load that is still going.
+    var adjacentPreloadGate: (() async -> Void)?
+    /// Tests (SUWA-41 M3): whether a load of the next / the previous chapter is going on.
+    var isLoadingNext: Bool { loadingNext }
+    var isLoadingPrevious: Bool { loadingPrevious }
     /// The screen the chapter opened at (or the slider dropped the user at) still has to tell the pages it shows: the
     /// user has not moved yet (SUWA-39 R2-I1).
     private var screenReachPending = false
+    /// SUWA-41 M1: where the screen was at the first gesture after the chapter opened (or when the slider was let go):
+    /// how far the bottom of the screen was from the bottom of the chapter's final transition, in the chapter's own
+    /// coordinates, so a layout that moves the offset (pages above measured, a chapter put in above or trimmed) does not
+    /// move it. The screen «went down» when that gap is smaller than this one by more than a point.
+    private var screenGapAtTheFirstGesture: CGFloat?
+    /// The page the screen was on was told again when it first went down from the one of the first gesture (SUWA-41 M1, A2).
+    private var screenWentDownTold = false
     /// A check of the end (`checkInfiniteLoad`) was left undone because the pages of the chapter being opened were not
     /// there yet: it is made when they are (SUWA-39 R3-H2).
     private var infiniteLoadSkipped = false
+    /// The check of the end that `setChapter` made again when the pages of the new chapter came was for a gesture on the
+    /// chapter before, not on this one: until the user's first gesture on it (a drag, a page-turn tap, the auto scroll,
+    /// the slider) nothing completes it or is noted about it, whichever check of the end (the retry itself, or the one at
+    /// the end of a change of sections it started) finds its end on screen (SUWA-41 M2, A6).
+    private var completionWaitsForGesture = false
     private var dictionaryOverlayTapHandler: ((String, String, CGRect, [CGRect]) -> Void)?
     private var dictionaryOverlayInteractionMode: DictionaryOverlayInteractionMode = .none
 
@@ -480,7 +499,60 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         // (SUWA-39 R3-H5)
         guard let page = lowestVisiblePage() else { return }
         screenReachPending = false
-        delegate?.webtoonScreenShows(upToPage: page)
+        // the page in the middle of the screen and where the screen is, taken now, before anything moves (SUWA-41 M1)
+        screenGapAtTheFirstGesture = gapToTheEndOfTheChapter()
+        screenWentDownTold = false
+        delegate?.webtoonScreenShows(upToPage: page, middle: screenMiddlePage())
+    }
+
+    /// The page the middle of the screen shows, counted as `getCurrentPage()` counts them but only when the collection is
+    /// the reader's chapters (as `lowestVisiblePage()`): the transition after the last page is the total + 1, and so is
+    /// the middle of a screen that is below the chapter's section (SUWA-41 M1, A4).
+    func screenMiddlePage() -> Int? {
+        guard
+            !isChangingSections,
+            let chapter,
+            let chapterIndex = chapters.firstIndex(of: chapter),
+            sectionHolds(chapterAt: chapterIndex),
+            let chapterPages = pages[safe: chapterIndex],
+            collectionNode.view.numberOfSections == pages.count
+        else { return nil }
+        let hasStartInfo = chapterPages.first?.type != .imagePage
+        let hasEndInfo = chapterPages.last?.type != .imagePage
+        let total = chapterPages.count - (hasStartInfo ? 1 : 0) - (hasEndInfo ? 1 : 0)
+        let middle = CGPoint(
+            x: collectionNode.contentOffset.x,
+            y: collectionNode.contentOffset.y + collectionNode.bounds.height / 2
+        )
+        guard let path = collectionNode.indexPathForItem(at: middle) else {
+            // nothing under the middle: past the end of what is loaded
+            return middle.y >= collectionNode.view.contentSize.height ? total + 1 : nil
+        }
+        if path.section > chapterIndex { return total + 1 }
+        if path.section < chapterIndex { return nil }
+        return min(max(path.row + (hasStartInfo ? 0 : 1), 0), chapterPages.count - (hasStartInfo ? 1 : 0))
+    }
+
+    /// How far the bottom of the screen is from the bottom of the current chapter's last item (its final transition),
+    /// in the chapter's own coordinates; nil if the collection is not the reader's chapters (SUWA-41 M1, A1).
+    private func gapToTheEndOfTheChapter() -> CGFloat? {
+        guard
+            !isChangingSections,
+            let chapter,
+            let chapterIndex = chapters.firstIndex(of: chapter),
+            sectionHolds(chapterAt: chapterIndex),
+            let chapterPages = pages[safe: chapterIndex],
+            collectionNode.view.numberOfSections == pages.count,
+            let last = collectionNode.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: chapterPages.count - 1, section: chapterIndex))
+        else { return nil }
+        return last.frame.maxY - (collectionNode.contentOffset.y + collectionNode.bounds.height)
+    }
+
+    /// Whether the screen went down since the first gesture after the chapter opened (or the slider was let go): the
+    /// bottom of the screen is nearer the end of the chapter than it was then, by more than a point (SUWA-41 M1, A1).
+    var screenWentDownSinceTheFirstGesture: Bool {
+        guard let reference = screenGapAtTheFirstGesture, let gap = gapToTheEndOfTheChapter() else { return false }
+        return gap < reference - 1
     }
 
     /// The page of the anchor, counted as getCurrentPage() counts them, when it is in the current chapter.
@@ -798,6 +870,7 @@ extension ReaderWebtoonViewController {
 
     private func startAutoScroll() {
         guard !isAutoScrolling else { return }
+        completionWaitsForGesture = false
         noteScreenReach()
 
         isAutoScrolling = true
@@ -853,6 +926,8 @@ extension ReaderWebtoonViewController {
         )
         let nextY = min(max(scrollView.contentOffset.y + distance, minimumY), maximumY)
 
+        // the auto scroll moving the content down is the gesture the completion of the new chapter was waiting for (SUWA-41 R2-H1)
+        if nextY > scrollView.contentOffset.y { completionWaitsForGesture = false }
         scrollView.setContentOffset(.init(x: scrollView.contentOffset.x, y: nextY), animated: false)
 
         if nextY >= maximumY {
@@ -876,6 +951,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Scroll View Delegate
 extension ReaderWebtoonViewController {
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        completionWaitsForGesture = false
         noteScreenReach()
         userIsScrolling = true
         turningPage = false
@@ -963,6 +1039,13 @@ extension ReaderWebtoonViewController {
                     pageReports.reset()
                 }
             }
+        }
+
+        // the screen goes down from the one of the first gesture: the page it is on is told again, because what was told
+        // before (going up, or touching) did not count and the same page is not told twice (SUWA-41 M1, A2)
+        if movedByUser, !screenWentDownTold, screenWentDownSinceTheFirstGesture {
+            screenWentDownTold = true
+            pageReports.reset()
         }
 
         // the page is the anchor's: the content moving without the user tells nothing (SUWA-19); with it, where in
@@ -1222,7 +1305,8 @@ extension ReaderWebtoonViewController {
     }
 
     // check if at the top or bottom to append the next/prev chapter
-    func checkInfiniteLoad() {
+    /// `completing`: false makes everything but the completion of the chapter (SUWA-41 M2, D2).
+    func checkInfiniteLoad(completing: Bool = true) {
         // the sections are changing: what this looks at (the pages under the screen, the chapter's end) is not there
         // yet (SUWA-39 A1)
         guard !isChangingSections else { return }
@@ -1238,9 +1322,14 @@ extension ReaderWebtoonViewController {
             let topPath = getCurrentPagePath(pos: .top)
             if topPath == nil || (topPath?.section == 0 && topPath?.row == 0) {
                 loadingPrevious = true
+                // a load that comes back after `setChapter` was made for the chapters before: the indicator is no longer
+                // its (SUWA-41 M3)
+                let generation = sectionGeneration
                 Task {
-                    await prependPreviousChapter()
-                    loadingPrevious = false
+                    await prependPreviousChapter(generation: generation)
+                    if generation == sectionGeneration {
+                        loadingPrevious = false
+                    }
                 }
             }
         }
@@ -1250,6 +1339,8 @@ extension ReaderWebtoonViewController {
         // mark the current chapter completed at the end of its own section, which isn't
         // necessarily the last one now that the next chapter can be appended early
         if
+            completing,
+            !completionWaitsForGesture,
             let chapter,
             let chapterIndex = chapters.firstIndex(of: chapter),
             let chapterPages = pages[safe: chapterIndex],
@@ -1285,9 +1376,13 @@ extension ReaderWebtoonViewController {
 
             if atEnd || withinPreloadRange {
                 loadingNext = true
+                // (SUWA-41 M3, as above)
+                let generation = sectionGeneration
                 Task {
-                    await appendNextChapter()
-                    loadingNext = false
+                    await appendNextChapter(generation: generation)
+                    if generation == sectionGeneration {
+                        loadingNext = false
+                    }
                 }
             }
         }
@@ -1398,9 +1493,13 @@ extension ReaderWebtoonViewController {
     }
 
     /// Prepend the previous chapter's pages
-    func prependPreviousChapter() async {
+    /// `generation`: the stretch of chapters (`setChapter`) the load was asked for in; a load of a stretch before the
+    /// current one puts nothing in (SUWA-41 M3, A9).
+    func prependPreviousChapter(generation: Int? = nil) async {
+        let loadGeneration = generation ?? sectionGeneration
         guard let prevChapter = delegate?.getPreviousChapter() else { return }
         guard !chapters.contains(prevChapter) else { return }
+        await adjacentPreloadGate?()
         // hold our own reference
         let preloadedPages = await viewModel.preload(chapter: prevChapter)
 
@@ -1408,6 +1507,9 @@ extension ReaderWebtoonViewController {
         if preloadedPages.isEmpty {
             return
         }
+        // `setChapter` came while the pages were loading: the chapters are others, and this one goes in over pages that
+        // are not its neighbors (SUWA-41 M3, A9)
+        guard loadGeneration == sectionGeneration else { return }
 
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
@@ -1415,7 +1517,7 @@ extension ReaderWebtoonViewController {
             if Task.isCancelled { return }
         }
         // the wait was long: the chapter may be in already, or no longer be the previous one (SUWA-39 R2-m4)
-        guard delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
+        guard loadGeneration == sectionGeneration, delegate?.getPreviousChapter() == prevChapter, !chapters.contains(prevChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
@@ -1463,15 +1565,19 @@ extension ReaderWebtoonViewController {
     }
 
     /// Append the next chapter's pages
-    func appendNextChapter() async {
+    func appendNextChapter(generation: Int? = nil) async {
+        let loadGeneration = generation ?? sectionGeneration
         guard let nextChapter = delegate?.getNextChapter() else { return }
         guard !chapters.contains(nextChapter) else { return }
+        await adjacentPreloadGate?()
         let preloadedPages = await viewModel.preload(chapter: nextChapter)
 
         // check if pages failed to load
         if preloadedPages.isEmpty {
             return
         }
+        // (SUWA-41 M3, A9, as in `prependPreviousChapter`)
+        guard loadGeneration == sectionGeneration else { return }
 
         // wait until zooming and scrolling stops, and nobody is touching or changing the sections (SUWA-39 A1, A3)
         while isZooming || isScrolling || isUserTouching || isChangingSections {
@@ -1479,7 +1585,7 @@ extension ReaderWebtoonViewController {
             if Task.isCancelled { return }
         }
         // the wait was long: the chapter may be in already, or no longer be the next one (SUWA-39 R2-m4)
-        guard delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
+        guard loadGeneration == sectionGeneration, delegate?.getNextChapter() == nextChapter, !chapters.contains(nextChapter) else { return }
         // from here (no suspension since the wait) until the batch is applied: nobody moves the anchor
         let generation = beginSectionChange()
         defer { endSectionChange(generation) }
@@ -1628,6 +1734,7 @@ extension ReaderWebtoonViewController {
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
     func moveLeft() {
+        completionWaitsForGesture = false
         noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
@@ -1645,6 +1752,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func moveRight() {
+        completionWaitsForGesture = false
         noteScreenReach()
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
@@ -1662,6 +1770,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func sliderMoved(value: CGFloat) {
+        completionWaitsForGesture = false
         isSliding = true
 
         // get slider area
@@ -1733,7 +1842,10 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         loadingNext = false
         loadingPrevious = false
         screenReachPending = false
+        screenGapAtTheFirstGesture = nil
+        screenWentDownTold = false
         infiniteLoadSkipped = false
+        completionWaitsForGesture = false
         self.chapter = chapter
         // a new chapter: its first page is reported even if it has the number the last one had
         pageReports.reset()
@@ -1805,8 +1917,12 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             // the check of the end that the old pages made impossible is made now (SUWA-39 R3-H2)
             if infiniteLoadSkipped {
                 infiniteLoadSkipped = false
+                // the end of the scroll or the tap that was skipped was on the chapter before: it still adds and trims, but
+                // nothing completes this chapter until the user does something on it (SUWA-41 M2)
+                // (an auto scroll already going is that gesture, as starting one is: SUWA-41 H3)
+                completionWaitsForGesture = !(isAutoScrolling && !autoScrollPausedForUserInteraction)
                 if infinite, !isChangingSections, !isUserTouching {
-                    checkInfiniteLoad()
+                    checkInfiniteLoad(completing: false)
                 }
             }
         }

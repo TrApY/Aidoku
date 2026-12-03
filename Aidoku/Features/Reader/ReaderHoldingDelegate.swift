@@ -29,8 +29,9 @@ protocol ReaderHoldingDelegate: AnyObject {
     /// false if it didn't count (incognito, the app not in front)
     @discardableResult func setCompleted() -> Bool
     /// The webtoon reader: the screen it opened the chapter at, or the slider dropped the user at, shows the pages
-    /// down to `page` (SUWA-39 R2-I1): what is seen counts as reached.
-    func webtoonScreenShows(upToPage page: Int)
+    /// down to `page` (SUWA-39 R2-I1): what is seen counts as reached. `middle`: the page the middle of that screen is
+    /// on (the transition after the last page is the total + 1), nil if it is not known (SUWA-41 M1).
+    func webtoonScreenShows(upToPage page: Int, middle: Int?)
     /// The webtoon reader, before it writes «webtoon: transición final» to the journal: false when the user did not
     /// go down the chapter (SUWA-39 B1), whose refusal the reader's own completion writes. Nothing is written here.
     func webtoonDescentAllowsCompletion() -> Bool
@@ -38,6 +39,6 @@ protocol ReaderHoldingDelegate: AnyObject {
 
 extension ReaderHoldingDelegate {
     func movedUpIntoChapter() {}
-    func webtoonScreenShows(upToPage page: Int) {}
+    func webtoonScreenShows(upToPage page: Int, middle: Int?) {}
     func webtoonDescentAllowsCompletion() -> Bool { true }
 }

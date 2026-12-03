@@ -208,4 +208,71 @@ struct ReaderWebtoonDescentTests {
         #expect(entering.jump == nil)
         #expect(entering.reached == 2)
     }
+
+    // MARK: - SUWA-41 M1: the opening screen whose middle is already in the final transition
+
+    /// A chapter of 8 pages opened at the 6th (total − 2): the screen shows down to the end, and the middle of it is in the
+    /// final transition (page 9). The page the screen shows counts up to total − 2 only.
+    private func openedWithTheMiddleInTheTransition() -> ReaderCompletion.WebtoonDescent {
+        var descent = ReaderCompletion.WebtoonDescent(startingAt: 6)
+        descent.screenShows(upTo: 6, middle: 9)
+        return descent
+    }
+
+    /// U1: going down from that screen is going down: the page the middle was on is not a jump and the chapter completes.
+    @Test func goingDownFromAScreenWhoseMiddleIsInTheTransitionIsNotAJumpAndAllowsCompletion() {
+        var descent = openedWithTheMiddleInTheTransition()
+        descent.report(page: 9, goingDown: true)
+        #expect(descent.jump == nil)
+        #expect(descent.reached == 9)
+        #expect(descent.allowsCompletion(totalPages: 8))
+    }
+
+    /// U2 (protector): a page further down than the middle of the opening screen follows the margin, even going down.
+    @Test func aPageBeyondTheMiddleOfTheOpeningScreenIsStillAJumpGoingDown() {
+        var descent = ReaderCompletion.WebtoonDescent(startingAt: 4)
+        descent.screenShows(upTo: 4, middle: 4)
+        descent.report(page: 8, goingDown: true)
+        #expect(descent.jump == ReaderCompletion.WebtoonDescent.Jump(from: 4, to: 8))
+        #expect(!descent.allowsCompletion(totalPages: 8))
+    }
+
+    /// U3 (SUWA-41 A2): the middle's page told without going down (a touch that moves nothing, going up) neither raises
+    /// what was reached nor breaks the descent.
+    @Test func theMiddlePageToldWithoutGoingDownNeitherRaisesNorBreaksTheDescent() {
+        var descent = openedWithTheMiddleInTheTransition()
+        descent.report(page: 9)
+        #expect(descent.jump == nil)
+        #expect(descent.reached == 6)
+        #expect(!descent.allowsCompletion(totalPages: 8))
+    }
+
+    /// U4 (A2): and going down afterwards still completes it (going up and then down did not spoil the session).
+    @Test func goingDownAfterTheMiddlePageWasToldWithoutGoingDownStillCompletes() {
+        var descent = openedWithTheMiddleInTheTransition()
+        descent.report(page: 9)
+        descent.report(page: 9, goingDown: true)
+        #expect(descent.jump == nil)
+        #expect(descent.allowsCompletion(totalPages: 8))
+    }
+
+    /// U5 (protector): without the middle of the screen, going down is not enough: the margin rules, as before.
+    @Test func withoutTheMiddleOfTheScreenAJumpToTheTransitionIsStillAJump() {
+        var descent = ReaderCompletion.WebtoonDescent(startingAt: 6)
+        descent.screenShows(upTo: 6)
+        descent.report(page: 9, goingDown: true)
+        #expect(descent.jump == ReaderCompletion.WebtoonDescent.Jump(from: 6, to: 9))
+        #expect(!descent.allowsCompletion(totalPages: 8))
+    }
+
+    /// U6 (A3): the screen told again (the slider let go) replaces the middle: what was true of the first one is not
+    /// kept; and a descent that started anew has none.
+    @Test func theMiddleIsTheOneOfTheLastScreenToldAndANewDescentHasNone() {
+        var descent = openedWithTheMiddleInTheTransition()
+        descent.screenShows(upTo: 6, middle: 4)
+        #expect(descent.screenMiddle == 4)
+        descent.report(page: 9, goingDown: true)
+        #expect(descent.jump == ReaderCompletion.WebtoonDescent.Jump(from: 6, to: 9))
+        #expect(ReaderCompletion.WebtoonDescent(startingAt: 6).screenMiddle == nil)
+    }
 }

@@ -129,6 +129,13 @@ extension ReaderCompletion {
             let to: Int
         }
 
+        /// What `report(page:goingDown:)` made of a page that is not further down than the middle of the screen the descent
+        /// started on: `wentDown` (the screen went down from it: it counts as reached), `ignored` (it did not: it counts
+        /// for nothing and breaks nothing), or `notApplied` (the rule of that middle did not decide it).
+        enum MiddleRule {
+            case notApplied, wentDown, ignored
+        }
+
         /// How many pages down a report may be from the highest one reached and still be going down (the transition
         /// and quick swipes). A jump further than that, not from the slider, breaks the descent.
         static let margin = 2
@@ -139,6 +146,9 @@ extension ReaderCompletion {
         private(set) var jump: Jump?
         /// The last page reported (where a jump starts from).
         private var last = 0
+        /// The page the middle of the screen was on when the screen the descent starts on was told (the transition
+        /// after the last page is `total + 1`); nil: not known. Only valid for this descent (SUWA-41 M1).
+        private(set) var screenMiddle: Int?
 
         /// Nothing started it: the chapter was entered going down from the previous one (its first report counts) or
         /// from below.
@@ -152,11 +162,14 @@ extension ReaderCompletion {
         }
 
         /// A new page report of the chapter (the transition after the last page is `total + 1`, the one before the
-        /// first page is 0).
-        mutating func report(page raw: Int) {
+        /// first page is 0). `goingDown`: the screen is lower in the chapter than the one the descent started on, at the
+        /// first gesture (SUWA-41 M1). Says what became of the page when it is one of the middle of the screen the descent
+        /// started on (SUWA-41 H1, H2).
+        @discardableResult
+        mutating func report(page raw: Int, goingDown: Bool = false) -> MiddleRule {
             let page = max(1, raw)
             defer { last = page }
-            guard jump == nil else { return }
+            guard jump == nil else { return .notApplied }
             guard let reached else {
                 // nothing opened it: going down from the previous chapter it shows its first page or the next one
                 if page <= Self.margin {
@@ -164,22 +177,35 @@ extension ReaderCompletion {
                 } else {
                     jump = Jump(from: 0, to: page)
                 }
-                return
+                return .notApplied
+            }
+            // SUWA-41 M1 (JoTa, 2-dic: J1 a): the screen the descent starts on already had the middle on `screenMiddle` (the
+            // final transition, with short pages): going down from it is going down, as if the pages had been read one by
+            // one. Touching, going up, or not having gone down yet neither raises what was reached nor breaks the
+            // descent (going down later still counts). A page further down than the middle follows the margin.
+            if let screenMiddle, page <= screenMiddle {
+                if goingDown {
+                    self.reached = max(reached, page)
+                }
+                return goingDown ? .wentDown : .ignored
             }
             if page <= reached + Self.margin {
                 self.reached = max(reached, page)
             } else {
                 jump = Jump(from: last, to: page)
             }
+            return .notApplied
         }
 
         /// The screen the descent starts on (the one the chapter opened at, or the slider dropped the user at) shows
         /// the pages down to `page`: what is seen counts as reached, so the user's first moves, which tell the page in
         /// the middle of the screen and not the one at its top, are not a jump (SUWA-39 R2-I1). Not once it broke, and
         /// not for a chapter nothing started a descent in.
-        mutating func screenShows(upTo page: Int) {
+        /// `middle`: the page the middle of that screen is on, for `report(page:goingDown:)` (SUWA-41 M1).
+        mutating func screenShows(upTo page: Int, middle: Int? = nil) {
             guard jump == nil, let reached else { return }
             self.reached = max(reached, page)
+            screenMiddle = middle
         }
 
         /// Whether the chapter, of `totalPages` pages, may be completed: the user went down it to its last page (or the
