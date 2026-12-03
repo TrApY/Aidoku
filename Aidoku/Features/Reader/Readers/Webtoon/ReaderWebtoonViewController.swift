@@ -926,6 +926,8 @@ extension ReaderWebtoonViewController {
         )
         let nextY = min(max(scrollView.contentOffset.y + distance, minimumY), maximumY)
 
+        // the auto scroll moving the content down is the gesture the completion of the new chapter was waiting for (SUWA-41 R2-H1)
+        if nextY > scrollView.contentOffset.y { completionWaitsForGesture = false }
         scrollView.setContentOffset(.init(x: scrollView.contentOffset.x, y: nextY), animated: false)
 
         if nextY >= maximumY {
