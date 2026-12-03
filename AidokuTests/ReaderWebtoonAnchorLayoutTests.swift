@@ -1695,5 +1695,31 @@ extension ImagePipelineSwappingTests {
         await opened.close()
     }
 
+    /// R2-H1: the same, but the user has a finger down (the auto scroll paused) when the pages of the new chapter come,
+    /// and lets go after: the auto scroll goes on, takes the screen to the end of j2 and completes it there.
+    @Test(.timeLimit(.minutes(2))) func anAutoScrollPausedByADragWhenTheNewChapterLoadsCompletesItAtItsEndOnceLetGo() async throws {
+        UserDefaults.standard.set(true, forKey: "Reader.autoScroll")
+        defer { UserDefaults.standard.removeObject(forKey: "Reader.autoScroll") }
+        let gate = Gate()
+        let opened = try await theNewChapterLoadingOverTheEndOfTheOld(
+            "autoscrollpausado", openAt: 1, gate: gate, nextPageCount: 2, nextPageSize: { _, _ in CGSize(width: 402, height: 700) },
+            oldEndOnScreen: false
+        )
+        let webtoon = opened.webtoon
+        webtoon.toggleAutoScroll()
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        // a second finger down: the auto scroll is paused while the pages come
+        webtoon.scrollViewWillBeginDragging(webtoon.scrollView)
+        try #require(webtoon.isAutoScrolling, "the auto scroll stopped with the finger down")
+        try await theNewChapterComes(opened, gate: gate)
+        webtoon.scrollViewDidEndDragging(webtoon.scrollView, willDecelerate: false)
+        let completed = await completedInHistory(opened.ids[1], seconds: 40)
+        let notes = journalLines(opened.ids[1], startingWith: "webtoon:")
+        #expect(completed, "j2 not completed; the journal says \(notes); auto scroll \(webtoon.isAutoScrolling)")
+        webtoon.stopAutoScroll()
+        await opened.close()
+    }
+
 }
 }
