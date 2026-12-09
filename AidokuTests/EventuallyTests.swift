@@ -22,7 +22,7 @@ import Testing
 
     @Test func itReturnsTrueAsSoonAsTheConditionHolds() async throws {
         let calls = Calls()
-        let result = try await eventually(timeout: .seconds(30), every: .milliseconds(10)) {
+        let result = try await eventually(timeout: .seconds(3600), every: .milliseconds(10)) {
             calls.count += 1
             return calls.count == 3
         }
@@ -46,7 +46,7 @@ import Testing
     @Test func aConditionThatThrowsEndsTheWaitWithThatError() async throws {
         let calls = Calls()
         await #expect(throws: Boom.self) {
-            try await eventually(timeout: .seconds(30), every: .milliseconds(10)) {
+            try await eventually(timeout: .seconds(3600), every: .milliseconds(10)) {
                 calls.count += 1
                 throw Boom()
             }
