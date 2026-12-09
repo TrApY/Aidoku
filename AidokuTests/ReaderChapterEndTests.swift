@@ -45,14 +45,10 @@ extension ImagePipelineSwappingTests {
         return (reader, manga)
     }
 
-    /// Whether the chapter is completed, waiting up to 5 s for the history to be saved (other suites run at
-    /// the same time).
+    /// Whether the chapter is completed, waiting for the history to be saved (other suites run at the same time).
+    /// SUWA-42 A10: it polls with `eventually` (its deadline, 20 s) instead of its own loop of 5 s.
     private func completed(_ chapter: ChapterIdentifier) async -> Bool {
-        for _ in 0..<20 {
-            if await storedProgress(chapter).completed { return true }
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        return false
+        (try? await eventually(every: .milliseconds(250)) { await storedProgress(chapter).completed }) ?? false
     }
 
     private func id(_ manga: AidokuRunner.Manga, _ chapter: AidokuRunner.Chapter) -> ChapterIdentifier {
