@@ -17,13 +17,20 @@ private final class FakeScheduler: ReadPositionScheduler {
     }
 
     private(set) var now: TimeInterval = 0
-    private var items: [(fire: TimeInterval, order: Int, timer: Timer, action: @MainActor @Sendable () -> Void)] = []
+    private struct Item {
+        let fire: TimeInterval
+        let order: Int
+        let timer: Timer
+        let action: @MainActor @Sendable () -> Void
+    }
+
+    private var items: [Item] = []
     private var order = 0
 
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor @Sendable () -> Void) -> ReadPositionTimer {
         let timer = Timer()
         order += 1
-        items.append((now + delay, order, timer, action))
+        items.append(Item(fire: now + delay, order: order, timer: timer, action: action))
         return timer
     }
 

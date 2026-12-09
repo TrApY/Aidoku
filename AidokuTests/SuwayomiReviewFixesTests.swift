@@ -29,7 +29,14 @@ import Testing
     }
 
     @discardableResult
-    private func manga(_ store: ConversionStore, _ sourceId: String, _ id: String, _ values: [String: Any] = [:], library: [String: Any]? = nil, in context: NSManagedObjectContext) -> NSManagedObject {
+    private func manga(
+        _ store: ConversionStore,
+        _ sourceId: String,
+        _ id: String,
+        _ values: [String: Any] = [:],
+        library: [String: Any]? = nil,
+        in context: NSManagedObjectContext
+    ) -> NSManagedObject {
         var fields: [String: Any] = [
             "sourceId": sourceId, "id": id, "title": "Manga \(id)", "neverUpdate": false, "chapterFlags": Int16(0),
             "editedKeys": Int32(0), "nsfw": Int16(0), "status": Int16(0), "viewer": Int16(0)

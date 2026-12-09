@@ -53,8 +53,8 @@ import Testing
             (1470, RecsFixture.crab, "Cazador legendario")
         ]))))
         server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([
-            (1470, "Cazador legendario", RecsFixture.crab, false),
-            (1475, "Cazador automático", RecsFixture.crab, false)
+            .init(1470, "Cazador legendario", RecsFixture.crab, false),
+            .init(1475, "Cazador automático", RecsFixture.crab, false)
         ])))
     }
 

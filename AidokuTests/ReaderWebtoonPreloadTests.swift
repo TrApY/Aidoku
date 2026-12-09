@@ -554,7 +554,9 @@ extension ImagePipelineSwappingTests.ReaderWebtoonPreloadTests {
         }
         // the first pages in (until then the scroll view outside has no size yet: nothing to scroll)
         try await watch(opened, seconds: 2) { _ in }
-        let opening = "y \(Int(opened.webtoon.scrollView.contentOffset.y)) contentSize \(Int(opened.webtoon.scrollView.contentSize.height)) layout \(Int(opened.layout.collectionViewContentSize.height))"
+        let opening = "y \(Int(opened.webtoon.scrollView.contentOffset.y)) "
+            + "contentSize \(Int(opened.webtoon.scrollView.contentSize.height)) "
+            + "layout \(Int(opened.layout.collectionViewContentSize.height))"
         try #require(!measuring().isEmpty, "nothing measuring ahead after opening")
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         try await Task.sleep(for: .milliseconds(100))
