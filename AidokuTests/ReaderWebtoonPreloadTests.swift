@@ -273,6 +273,27 @@ extension ImagePipelineSwappingTests {
         opened.webtoon.scrollViewDidEndDragging(scrollView, willDecelerate: false)
     }
 
+    /// SUWA-42 A9: looks at least `atLeast` seconds and, if `until` does not hold by then, until it does (at most
+    /// `cap` seconds), checking every frame: a fixed time bets on how busy the simulator is.
+    func watch(
+        _ opened: Opened,
+        atLeast: Double,
+        until: () -> Bool,
+        cap: Double,
+        every: (String) -> Void
+    ) async throws {
+        let start = ContinuousClock.now
+        var index = 0
+        while true {
+            let elapsed = ContinuousClock.now - start
+            if elapsed >= .milliseconds(Int(cap * 1000)) { break }
+            if elapsed >= .milliseconds(Int(atLeast * 1000)), until() { break }
+            try await Task.sleep(for: .milliseconds(16))
+            every("quieto \(index)")
+            index += 1
+        }
+    }
+
     /// Waits up to `seconds` for the first look, checking every frame.
     func watch(_ opened: Opened, seconds: Double, every: (String) -> Void) async throws {
         let start = ContinuousClock.now
@@ -391,7 +412,10 @@ extension ImagePipelineSwappingTests.ReaderWebtoonPreloadTests {
         let preload = 8
         let opened = try await open(.remote(delay: 0.3), mangaKey: "lejos", preload: preload)
         var maxDecoded = 0
-        try await watch(opened, seconds: 6) { _ in maxDecoded = max(maxDecoded, opened.decodedImages) }
+        // SUWA-42 A9: at least 6 s and until every page to preload is measured (30 s at most), taking maxDecoded all along
+        try await watch(opened, atLeast: 6, until: { opened.measuredBelow >= preload }, cap: 30, every: { _ in
+            maxDecoded = max(maxDecoded, opened.decodedImages)
+        })
         #expect(opened.measuredBelow >= preload, "only \(opened.measuredBelow) pages below the screen measured")
         #expect(maxDecoded <= preload + 2, "\(maxDecoded) images decoded at once")
         let last = try #require(opened.lastVisibleRow)
