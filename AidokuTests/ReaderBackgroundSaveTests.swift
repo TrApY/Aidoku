@@ -21,13 +21,15 @@ import UIKit
         let center = NotificationCenter()
         let (reader, chapterId) = makeTestReader(mangaKey: "segundoplano", center: center)
         await removeTestHistory(chapterId)
-        // loading the view starts the chapter load, which (no source in the test) ends empty a moment later and
-        // leaves 0 pages: let it, then give the reader its 38 pages again (the save reads the total)
+        // SUWA-42 A2: loading the view starts the chapter load, which (no source in the test) calls setPages([]) ONCE from a
+        // Task: the reader (38 pages from makeTestReader, no await since) goes empty. That is the signal: wait for it
+        // by condition, then give the reader its 38 pages again (the save reads the total)
         reader.loadViewIfNeeded()
-        try await Task.sleep(for: .seconds(2))
+        try await eventually("the empty chapter load to end (reader.pages empty)") { reader.pages.isEmpty }
         reader.setPages((0..<38).map {
             Page(sourceId: chapterId.sourceKey, chapterId: chapterId.chapterKey, index: $0, imageURL: "https://example.invalid/\($0).jpg")
         })
+        #expect(reader.pages.count == 38)
         var times: [Duration] = []
         for page in [7, 12, 30, 31, 2] {
             reader.setCurrentPage(page, position: nil)
