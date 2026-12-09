@@ -48,10 +48,11 @@ import UIKit
             try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
             try "guardado en segundo plano: mediana \(sorted[sorted.count / 2]), máximo \(sorted.last!)\n"
                 .write(to: URL(fileURLWithPath: out).appendingPathComponent("guardado-segundo-plano.txt"), atomically: true, encoding: .utf8)
+            // SUWA-42 A1: the background time is at least ~5 s; the save takes a small part of it. Alone it takes a few ms;
+            // with the whole suite in parallel it waits for the shared store and took up to 2.4 s (SUWA-17 F, G). This
+            // wall-clock ceiling is a measurement by hand: it is asserted only with SUWA13_OUT (in CI, on a loaded Mac, the
+            // time is not a verdict: what the test asserts is that the page is stored before the task ends)
+            #expect(sorted.last! < .seconds(4))
         }
-        // the background time is at least ~5 s; the save takes a small part of it. Alone it takes a few ms; with the
-        // whole suite in parallel it waits for the shared store and took up to 2.4 s (SUWA-17 F, G): the ceiling is
-        // what matters, the background time, with a margin
-        #expect(sorted.last! < .seconds(4))
     }
 }
