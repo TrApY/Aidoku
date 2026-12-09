@@ -95,14 +95,17 @@ extension ImagePipelineSwappingTests {
         let before = journaled(chapterId)
         reader.setCurrentPage(37, position: nil)
         reader.setCurrentPage(38, position: nil)
-        try await Task.sleep(for: .seconds(1))
+        // SUWA-42 D2: the negative check (not completed) goes behind the positive signal: page 38 stored
+        try await eventually("page 38 stored") { await storedProgress(chapterId).progress == 38 }
         #expect(await storedProgress(chapterId).completed == false)
         reader.setCurrentPage(39, position: nil)
         #expect(await completed(chapterId) == true)
-        // back to the last page and into the transition again
+        // SUWA-42 A3: the journal line is written after the completion is stored (HistoryManager.addHistory)
+        try await eventually("the completion in the journal") { journaled(chapterId) - before >= 1 }
+        // back to the last page and into the transition again: the guard (completionAttempted) is synchronous, so
+        // there is nothing to wait for: still completed, and no second journal line
         reader.setCurrentPage(38, position: nil)
         reader.setCurrentPage(39, position: nil)
-        try await Task.sleep(for: .seconds(1))
         #expect(await storedProgress(chapterId).completed == true)
         #expect(journaled(chapterId) - before == 1)
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
