@@ -24,6 +24,15 @@ func eventually(
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: () async throws -> Bool
 ) async throws -> Bool {
-    // ROJO: esqueleto que compila y no espera (siempre false)
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while true {
+        if try await condition() { return true }
+        if clock.now >= deadline { break }
+        try await Task.sleep(for: min(every, clock.now.duration(to: deadline)))
+    }
+    if let expected {
+        Issue.record("Se agotó el plazo de \(timeout) esperando: \(expected)", sourceLocation: sourceLocation)
+    }
     return false
 }
