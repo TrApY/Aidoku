@@ -30,9 +30,14 @@ extension ImagePipelineSwappingTests {
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
         let reader = ReaderViewController(source: nil, manga: manga, chapter: chapter)
         reader.appActivity = ReaderAppActivity(center: NotificationCenter(), active: true)
-        // set up as when it opens (loading its view starts a reading session), then the chapter's pages
+        // SUWA-42 A2: the pages first (no await up to the first wait), then the view: loading it starts a reading
+        // session and the chapter load, which (no source) calls setPages([]) once from a Task. Wait for that (the
+        // reader goes empty) instead of a fixed second, then the chapter's pages again
+        reader.setPages((0..<Self.pageCount).map {
+            Page(sourceId: manga.sourceKey, chapterId: chapter.key, index: $0, imageURL: "https://example.invalid/\($0).jpg")
+        })
         reader.loadViewIfNeeded()
-        try? await Task.sleep(for: .seconds(1))
+        try? await eventually("the empty chapter load to end (reader.pages empty)") { reader.pages.isEmpty }
         reader.presentedViewController?.dismiss(animated: false)
         reader.setPages((0..<Self.pageCount).map {
             Page(sourceId: manga.sourceKey, chapterId: chapter.key, index: $0, imageURL: "https://example.invalid/\($0).jpg")
@@ -69,7 +74,9 @@ extension ImagePipelineSwappingTests {
         for page in 36...38 {
             reader.setCurrentPage(page, position: nil)
         }
-        try await Task.sleep(for: .seconds(3))
+        // SUWA-42 D2: the save is deferred (~2 s): wait for the positive signal (page 38 stored), and only then the
+        // negative check (not completed) on that same state
+        try await eventually("page 38 stored") { await storedProgress(id(manga, first)).progress == 38 }
         let stored = await storedProgress(id(manga, first))
         #expect(stored.progress == 38)
         #expect(stored.completed == false)
