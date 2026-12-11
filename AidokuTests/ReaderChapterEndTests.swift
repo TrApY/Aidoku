@@ -158,24 +158,44 @@ extension ImagePipelineSwappingTests {
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
     }
 
+    /// The reader's own queue of downloads to delete after reading (its private `chaptersToRemoveDownload`), read
+    /// by reflection: the global key is shared with the readers of the suites running at the same time (SUWA-43).
+    private func queuedForDeletion(_ reader: ReaderViewController) throws -> [AidokuRunner.Chapter] {
+        let child = try #require(
+            Mirror(reflecting: reader).children.first { $0.label == "chaptersToRemoveDownload" },
+            "ReaderViewController.chaptersToRemoveDownload not found (renamed?)"
+        )
+        return try #require(child.value as? [AidokuRunner.Chapter], "chaptersToRemoveDownload is not [AidokuRunner.Chapter]")
+    }
+
     /// SUWA-17 C2: into the transition (completed) and then on to the next chapter: one completion, not a
     /// second one when the chapter changes (the download to delete after reading is queued once).
+    /// SUWA-43: the final check is on this reader's own queue; the global key is read only where nobody else can write.
     @Test func intoTheTransitionAndOnToTheNextChapterCompletesOnce() async throws {
         let deleteKey = "Library.deleteDownloadAfterReading"
         let queueKey = "Data.chaptersToBeDeleted"
         UserDefaults.standard.set(true, forKey: deleteKey)
+        // SUWA-43 D6: cleaned even if a `#require` fails
+        defer {
+            UserDefaults.standard.removeObject(forKey: deleteKey)
+            UserDefaults.standard.removeObject(forKey: queueKey)
+        }
         let (reader, manga) = await reader(mangaKey: "unavez", chapter: first)
         reader.setCurrentPage(37, position: nil)
         reader.setCurrentPage(38, position: nil)
         reader.setCurrentPage(39, position: nil)
+        // SUWA-43 D3/D12: no `await` since setCurrentPage(37) (the queue is written on the main thread, H4), so no
+        // other reader can have written the global key: it holds exactly this chapter, as the backup for a kill
+        let queuedKey = (UserDefaults.standard.data(forKey: queueKey))
+            .flatMap { try? JSONDecoder().decode([ChapterIdentifier].self, from: $0) } ?? []
+        #expect(queuedKey == [id(manga, first)], "global key holds \(queuedKey.count) entries, expected only the first chapter")
+        #expect(try queuedForDeletion(reader).map(\.key) == [first.key], "the reader's queue is not only the first chapter")
         #expect(await completed(id(manga, first)) == true)
         reader.setChapter(second)
-        try await Task.sleep(for: .seconds(1))
-        let queued = (UserDefaults.standard.data(forKey: queueKey))
-            .flatMap { try? JSONDecoder().decode([ChapterIdentifier].self, from: $0) } ?? []
-        #expect(queued.filter { $0 == id(manga, first) }.count == 1, "queued for deletion \(queued.count) times")
-        UserDefaults.standard.removeObject(forKey: deleteKey)
-        UserDefaults.standard.removeObject(forKey: queueKey)
+        // SUWA-43 D4/D5: setChapter queues synchronously: nothing to wait for, and the global key is not read (an
+        // await has passed, other suites' readers may have written it)
+        let queued = try queuedForDeletion(reader).filter { $0.key == first.key }
+        #expect(queued.count == 1, "queued for deletion \(queued.count) times")
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
     }
 
