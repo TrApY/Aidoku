@@ -40,7 +40,13 @@ import UIKit
         let file = dir.appendingPathComponent("PageRatios.plist")
         let first = PageRatioMemory(fileURL: file, saveDelay: 0.2)
         first.set(1.5, for: "k")
-        try await Task.sleep(for: .seconds(1.5))
+        // SUWA-42: the write comes `saveDelay` after the change, however busy the machine is: look for it (a store
+        // opened on the file) up to the helper's deadline instead of betting on 1.5 s. `first` stays alive while it
+        // waits (the delayed write holds it with [weak self])
+        try await eventually("the change written to the file") {
+            PageRatioMemory(fileURL: file, saveDelay: 3600)["k"] == 1.5
+        }
+        withExtendedLifetime(first) {}
         let second = PageRatioMemory(fileURL: file, saveDelay: 3600)
         #expect(second["k"] == 1.5)
     }

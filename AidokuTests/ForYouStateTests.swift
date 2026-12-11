@@ -120,7 +120,7 @@ private func spanish(_ key: String) -> String? {
             estado: RecsFixture.status(ok: true)
         )))
         server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([
-            (1645, "Paladín", RecsFixture.crab, false), (291, "Extiendo", RecsFixture.insanos, false)
+            .init(1645, "Paladín", RecsFixture.crab, false), .init(291, "Extiendo", RecsFixture.insanos, false)
         ])))
     }
 

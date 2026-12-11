@@ -538,6 +538,7 @@ actor SuwayomiSourceRunner: Runner {
     private func fetchFromOrigin(
         mangaId: Int,
         plan: SuwayomiServerSources.RemoteFetchPlan
+    // swiftlint:disable:next large_tuple
     ) async -> (mangaFetched: Bool, chaptersFetched: Bool, mangaError: Error?, chaptersError: Error?) {
         var mangaFetched = false
         var chaptersFetched = false

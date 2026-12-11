@@ -34,8 +34,10 @@ enum RecsFixture {
 
     /// GraphQL string literal of a meta value.
     static func quoted(_ value: String) -> String {
-        String(data: try! JSONSerialization.data(withJSONObject: [value]), encoding: .utf8)!
-            .dropFirst().dropLast().description
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let text = String(data: data, encoding: .utf8)
+        else { preconditionFailure("[String] siempre se serializa") }
+        return text.dropFirst().dropLast().description
     }
 
     static func forYouAnswer(recs: String?, estado: String?) -> Data {
@@ -56,13 +58,33 @@ enum RecsFixture {
     /// The server's error for a field that doesn't exist (meta(key:) of a missing key, manga(id:) of a
     /// missing manga).
     static func graphQLError(_ path: String) -> Data {
-        Data(#"{"errors":[{"message":"The field at path '/\#(path)' was declared as a non null type, but the code involved in retrieving data has wrongly returned a null value.","locations":[],"path":["\#(path)"]}],"data":null}"#.utf8)
+        Data(
+            (#"{"errors":[{"message":"The field at path '/\#(path)' was declared as a non null type, "#
+                + #"but the code involved in retrieving data has wrongly returned a null value.","#
+                + #""locations":[],"path":["\#(path)"]}],"data":null}"#).utf8
+        )
     }
 
     /// `mangas(filter:{id:{in:…}})`: the server answers in id order and leaves out ids it doesn't have.
-    static func mangasAnswer(_ nodes: [(id: Int, title: String, source: String, inLibrary: Bool)]) -> Data {
+    struct Node {
+        let id: Int
+        let title: String
+        let source: String
+        let inLibrary: Bool
+
+        init(_ id: Int, _ title: String, _ source: String, _ inLibrary: Bool) {
+            self.id = id
+            self.title = title
+            self.source = source
+            self.inLibrary = inLibrary
+        }
+    }
+
+    static func mangasAnswer(_ nodes: [Node]) -> Data {
         let body = nodes.sorted { $0.id < $1.id }.map { node in
-            #"{"id":\#(node.id),"title":"\#(node.title)","thumbnailUrl":"/api/v1/manga/\#(node.id)/thumbnail","inLibrary":\#(node.inLibrary),"sourceId":"\#(node.source)","source":{"displayName":"Fuente \#(node.source.prefix(4)) (ES)"}}"#
+            #"{"id":\#(node.id),"title":"\#(node.title)","#
+                + #""thumbnailUrl":"/api/v1/manga/\#(node.id)/thumbnail","inLibrary":\#(node.inLibrary),"#
+                + #""sourceId":"\#(node.source)","source":{"displayName":"Fuente \#(node.source.prefix(4)) (ES)"}}"#
         }.joined(separator: ",")
         return Data(#"{"data":{"mangas":{"nodes":[\#(body)]}}}"#.utf8)
     }
@@ -175,9 +197,9 @@ enum RecsFixture {
             (291, RecsFixture.insanos, "dos")
         ])).items
         let nodes = try JSONDecoder().decode(SuwayomiRecs.MangasResponse.self, from: RecsFixture.mangasAnswer([
-            (291, "Extiendo mi vida", RecsFixture.insanos, false),
-            (777, "Ya la tengo", RecsFixture.olympus, true),
-            (1645, "Paladín de rango SSS", RecsFixture.crab, false)
+            .init(291, "Extiendo mi vida", RecsFixture.insanos, false),
+            .init(777, "Ya la tengo", RecsFixture.olympus, true),
+            .init(1645, "Paladín de rango SSS", RecsFixture.crab, false)
         ])).data?.mangas?.nodes ?? []
         let entries = SuwayomiRecs.entries(
             items: items, nodes: nodes, parentKey: key,
@@ -202,7 +224,7 @@ enum RecsFixture {
             estado: RecsFixture.status(ok: true)
         )))
         server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([
-            (1645, "Paladín", RecsFixture.crab, false), (291, "Extiendo", RecsFixture.insanos, false)
+            .init(1645, "Paladín", RecsFixture.crab, false), .init(291, "Extiendo", RecsFixture.insanos, false)
         ])))
         let log = SuwayomiRequestLog()
         let result = try await reader(log: log).forYou()
@@ -243,7 +265,7 @@ enum RecsFixture {
             recs: RecsFixture.list([(1645, RecsFixture.crab, "uno")]),
             estado: RecsFixture.status(ok: false)
         )))
-        server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([(1645, "Paladín", RecsFixture.crab, false)])))
+        server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([.init(1645, "Paladín", RecsFixture.crab, false)])))
         let result = try await reader().forYou()
         #expect(result.entries.map(\.mangaId) == [1645])
         #expect(result.at == "2026-11-18T01:11:32+01:00")

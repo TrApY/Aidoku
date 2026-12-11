@@ -161,6 +161,7 @@ final class BackupCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
     var count: Int { lock.withLock { value } }
+    var isEmpty: Bool { lock.withLock { value == 0 } }
     func asked() { lock.withLock { value += 1 } }
 }
 
@@ -392,7 +393,14 @@ final class BackupCounter: @unchecked Sendable {
             ], in: context)
             _ = manga
             store.insert("History", ["sourceId": parent, "mangaId": "101", "chapterId": "10101", "completed": false, "progress": Int16(3), "dateRead": date1], in: context)
-            store.insert("History", ["sourceId": parent, "mangaId": "101", "chapterId": "10102", "completed": false, "progress": Int16(40), "total": Int16(90), "dateRead": date2.addingTimeInterval(60)], in: context)
+            store.insert(
+                "History",
+                [
+                    "sourceId": parent, "mangaId": "101", "chapterId": "10102", "completed": false,
+                    "progress": Int16(40), "total": Int16(90), "dateRead": date2.addingTimeInterval(60)
+                ],
+                in: context
+            )
             store.insert("History", ["sourceId": parent, "mangaId": "101", "chapterId": "10103", "completed": true, "progress": Int16(0), "dateRead": date2], in: context)
             store.insert("Track", ["id": "\(parent)|101", "trackerId": "suwayomi", "sourceId": parent, "mangaId": "101", "chapterOffset": Int16(0)], in: context)
             try context.save()
@@ -427,7 +435,7 @@ final class BackupCounter: @unchecked Sendable {
             environment: store.environment(resolve: { _, _ in throw SourceError.networkError }, children: children, backup: { backups.asked(); return true })
         )
         #expect(down.outcome == .serverUnavailable)
-        #expect(backups.count == 0)
+        #expect(backups.isEmpty)
         let noBackup = await SuwayomiSourceConversion.run(
             parentKeys: [parent],
             environment: store.environment(resolve: resolveAll(serverMap), children: children, backup: { false })

@@ -39,13 +39,22 @@ import Testing
         let now = Date.now.addingTimeInterval(-60)
         let yesterday = now.addingTimeInterval(-86_400)
         let old = now.addingTimeInterval(-400 * 86_400)
-        let seeded: [(ChapterIdentifier, Date, TimeInterval, Int)] = [
-            (chapter(a, "1"), now, 2 * 3600, 10),
-            (chapter(b, "1"), yesterday, 1.5 * 3600, 5),
-            (chapter(a, "2"), old, 3600, 7)
+        struct Seed {
+            let chapter: ChapterIdentifier
+            let end: Date
+            let duration: TimeInterval
+            let pages: Int
+        }
+        let seeded: [Seed] = [
+            Seed(chapter: chapter(a, "1"), end: now, duration: 2 * 3600, pages: 10),
+            Seed(chapter: chapter(b, "1"), end: yesterday, duration: 1.5 * 3600, pages: 5),
+            Seed(chapter: chapter(a, "2"), end: old, duration: 3600, pages: 7)
         ]
-        for (id, end, duration, pages) in seeded {
-            #expect(await sessions.add(.init(startDate: end.addingTimeInterval(-duration), endDate: end, pagesRead: pages), chapter: id))
+        for seed in seeded {
+            let session = HistoryManager.ReadingSessionData(
+                startDate: seed.end.addingTimeInterval(-seed.duration), endDate: seed.end, pagesRead: seed.pages
+            )
+            #expect(await sessions.add(session, chapter: seed.chapter))
         }
         let insights = await sessions.insights()
         #expect(insights.currentStreak == 2)
@@ -54,15 +63,15 @@ import Testing
         #expect(insights.seriesTotal == 2)
         #expect(insights.hoursTotal == 4)
         let calendar = Calendar.current
-        let thisYear = seeded.filter { calendar.component(.year, from: $0.1) == calendar.component(.year, from: .now) }
-        let thisMonth = thisYear.filter { calendar.component(.month, from: $0.1) == calendar.component(.month, from: .now) }
-        #expect(insights.pagesYear == thisYear.map(\.3).reduce(0, +))
-        #expect(insights.pagesMonth == thisMonth.map(\.3).reduce(0, +))
-        #expect(insights.seriesYear == Set(thisYear.map(\.0.mangaIdentifier)).count)
-        #expect(insights.hoursYear == Int(thisYear.map(\.2).reduce(0, +) / 3600))
-        #expect(insights.hoursMonth == Int(thisMonth.map(\.2).reduce(0, +) / 3600))
+        let thisYear = seeded.filter { calendar.component(.year, from: $0.end) == calendar.component(.year, from: .now) }
+        let thisMonth = thisYear.filter { calendar.component(.month, from: $0.end) == calendar.component(.month, from: .now) }
+        #expect(insights.pagesYear == thisYear.map(\.pages).reduce(0, +))
+        #expect(insights.pagesMonth == thisMonth.map(\.pages).reduce(0, +))
+        #expect(insights.seriesYear == Set(thisYear.map(\.chapter.mangaIdentifier)).count)
+        #expect(insights.hoursYear == Int(thisYear.map(\.duration).reduce(0, +) / 3600))
+        #expect(insights.hoursMonth == Int(thisMonth.map(\.duration).reduce(0, +) / 3600))
         // the chart is by year; the heatmap covers the last year
-        #expect(Set(insights.chart.map(\.year)) == Set(seeded.map { calendar.component(.year, from: $0.1) }))
+        #expect(Set(insights.chart.map(\.year)) == Set(seeded.map { calendar.component(.year, from: $0.end) }))
         let (days, start) = HeatmapData.getDaysAndStartDate()
         #expect(insights.heatmap.startDate == start)
         #expect(insights.heatmap.values.count == days)

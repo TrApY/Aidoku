@@ -783,7 +783,7 @@ extension DownloadManager {
 
 private extension DownloadedEntryInfo {
     /// As the downloads list reads it.
-    var metadata: (title: String?, coverUrl: String?, isInLibrary: Bool, actualMangaId: String) {
+    var metadata: (title: String?, coverUrl: String?, isInLibrary: Bool, actualMangaId: String) { // swiftlint:disable:this large_tuple
         (title: title, coverUrl: cover, isInLibrary: isInLibrary, actualMangaId: mangaKey)
     }
 }

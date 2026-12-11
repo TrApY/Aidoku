@@ -391,20 +391,27 @@ import Testing
         try await withLibraryManga(key: "52", target: 2) { manga, newestFirst, _ in
             let tracker = FakePageTracker(progress: ["c1": .init(completed: true, page: 20, date: .now)])
             await addFakeTrack(tracker, id: "fake-52", manga: manga)
+            // SUWA-42 A8: no wall clock. The trigger waits at a gate (20 s at most) that the test opens only once the
+            // sync is back; if the sync waited for the trigger, it would come back only when the gate times out and the
+            // check below would fail saying so
+            let gate = TriggerFlag()
             let triggered = TriggerFlag()
-            let start = Date()
+            let sawGateOpen = TriggerFlag()
             await TrackerManager.shared.syncPageTrackerHistory(
                 manga: manga,
                 chapters: newestFirst,
                 trackerLookup: { $0 == tracker.id ? tracker : nil },
                 downloadAhead: { _ in
-                    try? await Task.sleep(nanoseconds: 3_000_000_000) // a slow trigger
+                    if await gate.wait(seconds: 20) { await sawGateOpen.set() } // a trigger held at the gate
                     await triggered.set()
                 }
             )
-            let elapsed = Date().timeIntervalSince(start)
-            #expect(elapsed < 1.5) // details, refresh and .historySet don't wait for it
+            // details, refresh and .historySet don't wait for it: the trigger is still at the gate
+            let ranBeforeTheGate = await triggered.value
+            #expect(!ranBeforeTheGate, "the sync waited for the trigger: it only came back when the 20 s gate timed out")
+            await gate.set()
             #expect(await triggered.wait(seconds: 10)) // but it runs
+            #expect(await sawGateOpen.value, "the trigger did not see the gate open")
             await removeFakeTrack(tracker, manga: manga)
         }
     }

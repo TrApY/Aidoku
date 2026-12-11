@@ -30,9 +30,14 @@ extension ImagePipelineSwappingTests {
         await DataRepositories.shared.history.removeAll(of: manga.identifier)
         let reader = ReaderViewController(source: nil, manga: manga, chapter: chapter)
         reader.appActivity = ReaderAppActivity(center: NotificationCenter(), active: true)
-        // set up as when it opens (loading its view starts a reading session), then the chapter's pages
+        // SUWA-42 A2: the pages first (no await up to the first wait), then the view: loading it starts a reading
+        // session and the chapter load, which (no source) calls setPages([]) once from a Task. Wait for that (the
+        // reader goes empty) instead of a fixed second, then the chapter's pages again
+        reader.setPages((0..<Self.pageCount).map {
+            Page(sourceId: manga.sourceKey, chapterId: chapter.key, index: $0, imageURL: "https://example.invalid/\($0).jpg")
+        })
         reader.loadViewIfNeeded()
-        try? await Task.sleep(for: .seconds(1))
+        try? await eventually("the empty chapter load to end (reader.pages empty)") { reader.pages.isEmpty }
         reader.presentedViewController?.dismiss(animated: false)
         reader.setPages((0..<Self.pageCount).map {
             Page(sourceId: manga.sourceKey, chapterId: chapter.key, index: $0, imageURL: "https://example.invalid/\($0).jpg")
@@ -40,14 +45,10 @@ extension ImagePipelineSwappingTests {
         return (reader, manga)
     }
 
-    /// Whether the chapter is completed, waiting up to 5 s for the history to be saved (other suites run at
-    /// the same time).
+    /// Whether the chapter is completed, waiting for the history to be saved (other suites run at the same time).
+    /// SUWA-42 A10: it polls with `eventually` (its deadline, 20 s) instead of its own loop of 5 s.
     private func completed(_ chapter: ChapterIdentifier) async -> Bool {
-        for _ in 0..<20 {
-            if await storedProgress(chapter).completed { return true }
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        return false
+        (try? await eventually(every: .milliseconds(250)) { await storedProgress(chapter).completed }) ?? false
     }
 
     private func id(_ manga: AidokuRunner.Manga, _ chapter: AidokuRunner.Chapter) -> ChapterIdentifier {
@@ -69,7 +70,9 @@ extension ImagePipelineSwappingTests {
         for page in 36...38 {
             reader.setCurrentPage(page, position: nil)
         }
-        try await Task.sleep(for: .seconds(3))
+        // SUWA-42 D2: the save is deferred (~2 s): wait for the positive signal (page 38 stored), and only then the
+        // negative check (not completed) on that same state
+        try await eventually("page 38 stored") { await storedProgress(id(manga, first)).progress == 38 }
         let stored = await storedProgress(id(manga, first))
         #expect(stored.progress == 38)
         #expect(stored.completed == false)
@@ -88,14 +91,17 @@ extension ImagePipelineSwappingTests {
         let before = journaled(chapterId)
         reader.setCurrentPage(37, position: nil)
         reader.setCurrentPage(38, position: nil)
-        try await Task.sleep(for: .seconds(1))
+        // SUWA-42 D2: the negative check (not completed) goes behind the positive signal: page 38 stored
+        try await eventually("page 38 stored") { await storedProgress(chapterId).progress == 38 }
         #expect(await storedProgress(chapterId).completed == false)
         reader.setCurrentPage(39, position: nil)
         #expect(await completed(chapterId) == true)
-        // back to the last page and into the transition again
+        // SUWA-42 A3: the journal line is written after the completion is stored (HistoryManager.addHistory)
+        try await eventually("the completion in the journal") { journaled(chapterId) - before >= 1 }
+        // back to the last page and into the transition again: the guard (completionAttempted) is synchronous, so
+        // there is nothing to wait for: still completed, and no second journal line
         reader.setCurrentPage(38, position: nil)
         reader.setCurrentPage(39, position: nil)
-        try await Task.sleep(for: .seconds(1))
         #expect(await storedProgress(chapterId).completed == true)
         #expect(journaled(chapterId) - before == 1)
         await DataRepositories.shared.history.removeAll(of: manga.identifier)

@@ -1476,6 +1476,7 @@ extension ReaderWebtoonViewController {
         chapterIndex: Int,
         chapterPages: [Page],
         bottomPath: IndexPath?
+    // swiftlint:disable:next large_tuple
     ) -> (bottomEdgePage: Int?, maxVisiblePage: Int?, totalPages: Int, transitionFullyVisible: Bool) {
         let hasStartInfo = chapterPages.first?.type != .imagePage
         let hasEndInfo = chapterPages.last?.type != .imagePage
