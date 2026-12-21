@@ -1,0 +1,158 @@
+//
+//  SuwayomiRelatedDiscardTests.swift
+//  AidokuTests
+//
+//  SUWA-45 point 4 (D18, D23, D8): «Relacionados» keeps 15 and shows 10 without what is discarded, the manga page
+//  offers «No me interesa» only for a server manga outside the library, and adding to the library drops the discard.
+//
+
+import AidokuRunner
+import Foundation
+import Testing
+
+@testable import Aidoku
+
+@MainActor
+@Suite(.serialized) struct SuwayomiRelatedDiscardTests {
+    let key = "suwayomi.recs-r4"
+    let server = SuwayomiFakeServer()
+
+    private var childKey: String { SuwayomiServerSourceConfig.key(parentKey: key, serverSourceId: RecsFixture.olympus) }
+
+    private func child(_ sourceKey: String) -> SuwayomiServerSourceConfig? {
+        guard sourceKey == childKey else { return nil }
+        return .init(
+            key: childKey, parentKey: key, serverSourceId: RecsFixture.olympus, name: "Olympus", lang: "es",
+            iconUrl: "", isNsfw: false, supportsLatest: true, available: true
+        )
+    }
+
+    private func entry(_ id: Int) -> SuwayomiRecs.Entry {
+        .init(mangaId: id, sourceKey: childKey, title: "Manga \(id)", cover: nil, reason: "r", sourceName: "Olympus")
+    }
+
+    private func store(clock: @escaping () -> Date = Date.init) -> SuwayomiDiscardStore {
+        RecsFixture.setServer(key)
+        return SuwayomiDiscardStore(parentKey: key, transport: server.transport, now: clock)
+    }
+
+    private func respondOk() {
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 5", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer(key: "suwa.recs.no.v1.5")))
+        server.respond("SuwaDiscardDelete", .success(DiscardFixture.deleteAnswer()))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
+        server.respond("SuwaDiscardLibrary", .success(DiscardFixture.libraryAnswer([])))
+    }
+
+    // MARK: D23 · 15 stored, 10 shown
+
+    @Test func fifteenAreStoredAndTenShownWithoutWhatIsDiscarded() async {
+        defer { RecsFixture.clearServer(key) }
+        let ids = Array(100..<115)
+        server.respond("SuwaRecsRelated", .success(RecsFixture.relatedAnswer(RecsFixture.list(ids.map { ($0, RecsFixture.olympus, "r") }))))
+        server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer(ids.map { .init($0, "Manga \($0)", RecsFixture.olympus, false) })))
+        RecsFixture.setServer(key)
+        let cache = SuwayomiRecsCache(directory: nil)
+        let entries = await SuwayomiRecs.loadRelated(
+            sourceKey: childKey, mangaKey: "156", inLibrary: true, cache: cache, transport: server.transport, child: child
+        )
+        #expect(entries.count == 15)
+        let hidden: Set<Int> = [100, 103]
+        let shown = SuwayomiRecs.relatedVisible(entries, isHidden: { hidden.contains($0.mangaId) })
+        #expect(shown.map(\.mangaId) == [101, 102, 104, 105, 106, 107, 108, 109, 110, 111])
+        // R11: the copy is the list as the service wrote it
+        let stored: [SuwayomiRecs.Entry]? = await cache.memory("\(key)|related|156")
+        #expect(stored?.count == 15)
+        #expect(SuwayomiRecs.relatedVisible(entries, isHidden: { _ in false }).count == 10)
+    }
+
+    // MARK: D18
+
+    @Test func theButtonIsOnlyForAServerMangaOutsideTheLibrary() {
+        let target = SuwayomiRecs.discardTarget(sourceKey: childKey, mangaKey: "291", inLibrary: false, child: child)
+        #expect(target?.parentKey == key)
+        #expect(target?.serverSourceId == RecsFixture.olympus)
+        #expect(target?.mangaId == 291)
+        #expect(SuwayomiRecs.discardTarget(sourceKey: childKey, mangaKey: "291", inLibrary: true, child: child) == nil)
+        #expect(SuwayomiRecs.discardTarget(sourceKey: "multi.mangadex", mangaKey: "291", inLibrary: false, child: child) == nil)
+        #expect(SuwayomiRecs.discardTarget(sourceKey: childKey, mangaKey: "abc", inLibrary: false, child: child) == nil)
+    }
+
+    @Test func theNoticeModelDiscardsUndoesAndSaysWhenItFails() async {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        let store = store()
+        let model = DiscardNoticeModel(duration: 5)
+        await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        #expect(model.notice == .discarded(mangaId: 5, title: "Manga 5"))
+        #expect(store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
+        await model.undo(store: store)
+        #expect(model.notice == nil)
+        #expect(!store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
+        server.respond("SuwaDiscardSet", .failure(URLError(.notConnectedToInternet)))
+        server.respond("SuwaDiscardCheck", .failure(URLError(.notConnectedToInternet)))
+        await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        #expect(model.notice == .saveFailed)
+        #expect(!store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
+    }
+
+    @Test func theNoticeOfThePageGoesAwayAfterItsDuration() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        let model = DiscardNoticeModel(duration: 0.2)
+        await model.discard(store: store(), mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        #expect(model.notice != nil)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(model.notice == nil)
+    }
+
+    @Test func thePageReadsTheDiscardsOnceEvery60Seconds() async {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        server.respond("SuwaDiscardList", .success(DiscardFixture.listAnswer([("suwa.recs.no.v1.5", DiscardFixture.value(id: 5, title: "Manga 5", source: RecsFixture.olympus))])))
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = store(clock: { now })
+        await store.refresh()
+        #expect(store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
+        await store.refresh()
+        #expect(server.count("SuwaDiscardList") == 1)
+        now += 61
+        server.respond("SuwaDiscardList", .success(DiscardFixture.listAnswer([])))
+        await store.refresh()
+        #expect(server.count("SuwaDiscardList") == 2)
+        #expect(store.count == 0)
+        // a failed read keeps what there is
+        now += 61
+        server.respond("SuwaDiscardList", .failure(URLError(.timedOut)))
+        await store.refresh()
+        #expect(store.count == 0)
+    }
+
+    // MARK: D8
+
+    @Test func addingToTheLibraryDropsTheDiscardOfAServerManga() async {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        let store = store()
+        await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        SuwayomiRecs.libraryAdded(sourceKey: childKey, mangaKey: "5", child: child, storeFor: { _ in store })
+        #expect(store.count == 0)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        #expect(server.count("SuwaDiscardDelete") == 1)
+    }
+
+    @Test func addingAMangaOfAnotherSourceTouchesNothing() async {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        let store = store()
+        await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        SuwayomiRecs.libraryAdded(sourceKey: "multi.mangadex", mangaKey: "5", child: child, storeFor: { _ in store })
+        #expect(store.count == 1)
+    }
+
+    @Test func theTextsOfTheMangaPage() {
+        #expect(spanishText("MANGA_DISCARD_UNDO") == "Volver a recomendar")
+        #expect(spanishText("FOR_YOU_NOT_INTERESTED") == "No me interesa")
+        #expect(englishText("MANGA_DISCARD_UNDO") != nil)
+    }
+}

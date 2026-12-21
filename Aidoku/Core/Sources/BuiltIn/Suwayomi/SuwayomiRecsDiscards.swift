@@ -465,6 +465,10 @@ final class SuwayomiDiscardStore: ObservableObject {
         }
     }
 
+    /// Reads the discards from the server and applies them, at most once every 60 s (for the pages that don't
+    /// read «Para ti»: the manga page).
+    func refresh() async {}
+
     // MARK: Writing (R12: in series per manga, the last intention wins)
 
     /// Discards a manga. It disappears at once; false if it couldn't be saved (then it is back).

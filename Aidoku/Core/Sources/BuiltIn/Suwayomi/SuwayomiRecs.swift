@@ -268,6 +268,35 @@ enum SuwayomiRecs {
         }
     }
 
+    // MARK: SUWA-45 · «Relacionados» and the manga page
+
+    /// The service keeps 15 «Relacionados» and the page shows 10 (D23, R11).
+    static let relatedLimit = 10
+
+    /// «Relacionados» when drawing: without what is discarded, the first 10.
+    static func relatedVisible(_ entries: [Entry], isHidden: (Entry) -> Bool, limit: Int = relatedLimit) -> [Entry] {
+        entries
+    }
+
+    /// Where a discard of a manga page goes: only a manga of a server source that isn't in the library (D18).
+    static func discardTarget(
+        sourceKey: String,
+        mangaKey: String,
+        inLibrary: Bool,
+        child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) }
+    ) -> (parentKey: String, serverSourceId: String, mangaId: Int)? {
+        nil
+    }
+
+    /// D8: a manga that goes into the library loses its discard.
+    @MainActor
+    static func libraryAdded(
+        sourceKey: String,
+        mangaKey: String,
+        child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) },
+        storeFor: (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
+    ) {}
+
     // MARK: Explorar › Para ti (A3)
 
     /// «Actualizado: <fecha>» from the `at` of `suwa.recs.v1` (nil if it can't be read).
