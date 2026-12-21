@@ -92,6 +92,9 @@ enum ForYouNotice: Equatable {
 final class ForYouViewModel: ObservableObject {
     @Published private(set) var state: ForYouState = .loading
     @Published private(set) var notice: ForYouNotice?
+    /// The store of the connection (nil without a server) and how many are discarded: «Descartados (N)».
+    @Published private(set) var discardStore: SuwayomiDiscardStore?
+    @Published private(set) var discardedCount = 0
     /// «Buscando más: vuelve en un rato» (D22, R16).
     @Published private(set) var searchingMore = false
 
@@ -228,6 +231,7 @@ final class ForYouViewModel: ObservableObject {
         let store = storeFor(parentKey)
         if self.store !== store {
             self.store = store
+            discardStore = store
             subscription = store.didChange.sink { [weak self] in self?.render(failed: false) }
         }
         return store
@@ -235,6 +239,7 @@ final class ForYouViewModel: ObservableObject {
 
     /// Draws `shown` without what is discarded (R11).
     private func render(failed: Bool) {
+        discardedCount = store?.count ?? 0
         guard let shown else {
             state = ForYouState.make(hasConnection: true, result: nil, failed: failed, shown: nil)
             searchingMore = false
@@ -339,7 +344,12 @@ struct ForYouView: View {
                     .padding(.top, 80)
             case let .loaded(updated, entries):
                 grid(updated: updated, entries: entries)
-            case .noServer, .empty, .error, .allDiscarded:
+            case .allDiscarded:
+                VStack(spacing: 0) {
+                    headerRow(updated: nil)
+                    message(viewModel.state)
+                }
+            case .noServer, .empty, .error:
                 message(viewModel.state)
         }
     }
@@ -366,11 +376,7 @@ struct ForYouView: View {
 
     private func grid(updated: String?, entries: [SuwayomiRecs.Entry]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let updated {
-                Text(updated)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            headerRow(updated: updated)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(entries) { entry in
                     card(entry)
@@ -384,6 +390,33 @@ struct ForYouView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
+            }
+        }
+    }
+
+    /// «Actualizado: …» and, on the same line, the menu with «Descartados (N)» (R8: inside the view, not in the bar).
+    @ViewBuilder
+    private func headerRow(updated: String?) -> some View {
+        HStack {
+            if let updated {
+                Text(updated)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let store = viewModel.discardStore {
+                Menu {
+                    Button {
+                        path.push(DiscardedView(store: store), title: NSLocalizedString("FOR_YOU_DISCARDED_TITLE"))
+                    } label: {
+                        Label(DiscardedRows.menuTitle(count: viewModel.discardedCount), systemImage: "hand.thumbsdown")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .frame(width: 36, height: 30)
+                        .contentShape(Rectangle())
+                }
             }
         }
     }

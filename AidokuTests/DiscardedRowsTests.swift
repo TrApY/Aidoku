@@ -53,3 +53,32 @@ import Testing
         }
     }
 }
+
+@MainActor
+@Suite(.serialized) struct DiscardedMenuTests {
+    let key = "suwayomi.recs-r5"
+    let server = SuwayomiFakeServer()
+
+    /// The count of the menu follows the store: what is being discarded counts, what is restored doesn't.
+    @Test func theCountOfTheMenuFollowsTheStore() async throws {
+        defer { RecsFixture.clearServer(key) }
+        RecsFixture.setServer(key)
+        server.respond("SuwaRecsForYou", .success(RecsFixture.forYouAnswer(
+            recs: RecsFixture.list(at: "a", [(1, RecsFixture.olympus, "r")]), reserva: nil, estado: nil,
+            discards: [("suwa.recs.no.v1.9", DiscardFixture.value(id: 9, title: "Otro", source: RecsFixture.olympus))]
+        )))
+        server.respond("SuwaRecsMangas", .success(RecsFixture.mangasAnswer([.init(1, "Manga 1", RecsFixture.olympus, false)])))
+        server.respond("SuwaDiscardLibrary", .success(DiscardFixture.libraryAnswer([])))
+        server.respond("SuwaDiscardDelete", .success(DiscardFixture.deleteAnswer()))
+        let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
+        let viewModel = ForYouViewModel(
+            connection: { [key] in key }, cache: SuwayomiRecsCache(directory: nil), transport: server.transport,
+            storeFor: { _ in store }
+        )
+        await viewModel.refreshIfNeeded()
+        #expect(viewModel.discardedCount == 1)
+        #expect(viewModel.discardStore === store)
+        await store.restore(mangaId: 9)
+        #expect(viewModel.discardedCount == 0)
+    }
+}

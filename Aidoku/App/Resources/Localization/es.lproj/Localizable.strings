@@ -849,3 +849,8 @@
 "FOR_YOU_SAVE_FAILED" = "No se ha podido guardar";
 "FOR_YOU_SEARCHING_MORE" = "Buscando más: vuelve en un rato";
 "MANGA_DISCARD_UNDO" = "Volver a recomendar";
+"FOR_YOU_MENU_DISCARDED" = "Descartados (%d)";
+"FOR_YOU_DISCARDED_TITLE" = "Descartados";
+"FOR_YOU_DISCARDED_EMPTY" = "No has descartado nada";
+"FOR_YOU_DISCARDED_UNTITLED" = "Manga %d";
+"FOR_YOU_ALLOW_AGAIN" = "Permitir que vuelva a salir";
