@@ -185,6 +185,7 @@ extension MangaManager {
 
         let mangaId = manga.identifier
         await MainActor.run {
+            SuwayomiRecs.libraryAdded(sourceKey: manga.sourceKey, mangaKey: manga.key) // SUWA-45 D8
             NotificationCenter.default.post(name: .addToLibrary, object: mangaId)
             NotificationCenter.default.post(name: .updateLibrary, object: nil)
         }

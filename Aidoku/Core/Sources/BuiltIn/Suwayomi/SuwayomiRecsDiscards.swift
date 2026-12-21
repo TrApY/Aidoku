@@ -376,6 +376,7 @@ final class SuwayomiDiscardStore: ObservableObject {
     private var chains: [Int: Task<Bool, Never>] = [:]
     private var writeEpoch = 0
     private var lastWrite: [Int: Int] = [:]
+    private var lastRead: Date?
 
     private static var stores: [String: SuwayomiDiscardStore] = [:]
 
@@ -437,6 +438,7 @@ final class SuwayomiDiscardStore: ObservableObject {
     /// The discards a read found. Whatever has a write pending, or finished one after the read began, keeps
     /// its local state. Then the ones of manga already in the library are deleted (R14).
     func apply(serverDiscards: [SuwayomiDiscard], readToken: Int) async {
+        lastRead = now()
         let server = Dictionary(serverDiscards.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
         var merged = confirmed
         for id in Set(confirmed.keys).union(server.keys) {
@@ -467,7 +469,12 @@ final class SuwayomiDiscardStore: ObservableObject {
 
     /// Reads the discards from the server and applies them, at most once every 60 s (for the pages that don't
     /// read «Para ti»: the manga page).
-    func refresh() async {}
+    func refresh() async {
+        if let lastRead, now().timeIntervalSince(lastRead) <= SuwayomiRecs.refreshInterval { return }
+        let token = beginRead()
+        guard let discards = try? await api.read() else { return }
+        await apply(serverDiscards: discards, readToken: token)
+    }
 
     // MARK: Writing (R12: in series per manga, the last intention wins)
 

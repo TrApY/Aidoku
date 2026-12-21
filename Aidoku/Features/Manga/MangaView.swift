@@ -33,6 +33,9 @@ struct MangaView: View {
 
     /// SUWA-18: «Relacionados» of a library manga of a Suwayomi server source (empty = no section).
     @State private var related: [SuwayomiRecs.Entry] = []
+    /// SUWA-45: the owner of the discards of this manga's connection (nil outside a server source).
+    @State private var discardStore: SuwayomiDiscardStore?
+    @StateObject private var discardNotice = DiscardNoticeModel()
 
     @StateObject private var refreshController = RefreshController()
 
@@ -126,11 +129,14 @@ struct MangaView: View {
                 related = await relatedAgain
             }
             .task(id: viewModel.bookmarked) {
+                discardStore = SuwayomiConnections.shared.child(viewModel.manga.sourceKey)
+                    .map { SuwayomiDiscardStore.shared(for: $0.parentKey) }
                 related = await SuwayomiRecs.loadRelated(
                     sourceKey: viewModel.manga.sourceKey,
                     mangaKey: viewModel.manga.key,
                     inLibrary: viewModel.bookmarked
                 )
+                await discardStore?.refresh()
             }
             .introspect(.list, on: .iOS(.v27)) { list in
                 refreshController.list = list
@@ -319,7 +325,7 @@ extension MangaView {
                         openChapter = nextChapter
                     }
                 },
-                belowReadButton: SuwayomiRecs.showsRelated(related) ? AnyView(relatedSection) : nil
+                belowReadButton: belowReadButton
             )
             .environmentObject(path)
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
@@ -329,50 +335,58 @@ extension MangaView {
         .listRowSeparator(.hidden)
     }
 
-    /// SUWA-18: a row of covers (title in 2 lines, reason in 1 grey line); opens the manga page.
-    var relatedSection: some View {
+    /// SUWA-45 D18: «No me interesa» (a server manga outside the library) and SUWA-18 «Relacionados»
+    /// (10 of the 15 stored, without what is discarded).
+    var belowReadButton: AnyView? {
+        let target = SuwayomiRecs.discardTarget(
+            sourceKey: viewModel.manga.sourceKey, mangaKey: viewModel.manga.key, inLibrary: viewModel.bookmarked
+        )
+        guard let store = discardStore else {
+            return SuwayomiRecs.showsRelated(related) ? AnyView(relatedPlain) : nil
+        }
+        guard target != nil || SuwayomiRecs.showsRelated(related) else { return nil }
+        return AnyView(
+            VStack(alignment: .leading, spacing: 0) {
+                if let target {
+                    MangaDiscardRow(
+                        store: store, notice: discardNotice, mangaId: target.mangaId,
+                        title: viewModel.manga.title, serverSourceId: target.serverSourceId
+                    )
+                }
+                if SuwayomiRecs.showsRelated(related) {
+                    RelatedSectionView(store: store, notice: discardNotice, entries: related, path: path)
+                }
+            }
+        )
+    }
+
+    /// «Relacionados» when the connection of the manga can't be resolved: as before, nothing to discard.
+    var relatedPlain: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(NSLocalizedString("MANGA_RELATED"))
                 .font(.headline)
                 .padding(.horizontal, 20)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(related) { entry in
-                        relatedCard(entry)
+                    ForEach(SuwayomiRecs.relatedVisible(related, isHidden: { _ in false })) { entry in
+                        let source = SourceManager.shared.store.source(for: entry.sourceKey)
+                        Button {
+                            path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                MangaCoverView(source: source, coverImage: entry.cover ?? "", width: 100, height: 150, downsampleWidth: 200)
+                                Text(entry.title).font(.footnote).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                                Text(entry.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .frame(width: 100, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 20)
             }
         }
         .padding(.bottom, 20)
-    }
-
-    func relatedCard(_ entry: SuwayomiRecs.Entry) -> some View {
-        let source = SourceManager.shared.store.source(for: entry.sourceKey)
-        let open: () -> Void = {
-            path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
-        }
-        return Button(action: open) {
-            VStack(alignment: .leading, spacing: 4) {
-                MangaCoverView(
-                    source: source,
-                    coverImage: entry.cover ?? "",
-                    width: 100,
-                    height: 150,
-                    downsampleWidth: 200
-                )
-                Text(entry.title)
-                    .font(.footnote)
-                    .lineLimit(2, reservesSpace: true)
-                    .multilineTextAlignment(.leading)
-                Text(entry.reason)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(width: 100, alignment: .leading)
-        }
-        .buttonStyle(.plain)
     }
 
     var bottomSeparator: some View {

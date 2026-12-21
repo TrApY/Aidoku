@@ -275,7 +275,8 @@ enum SuwayomiRecs {
 
     /// «Relacionados» when drawing: without what is discarded, the first 10.
     static func relatedVisible(_ entries: [Entry], isHidden: (Entry) -> Bool, limit: Int = relatedLimit) -> [Entry] {
-        entries
+        var seen = Set<Int>()
+        return Array(entries.filter { seen.insert($0.mangaId).inserted && !isHidden($0) }.prefix(limit))
     }
 
     /// Where a discard of a manga page goes: only a manga of a server source that isn't in the library (D18).
@@ -285,7 +286,8 @@ enum SuwayomiRecs {
         inLibrary: Bool,
         child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) }
     ) -> (parentKey: String, serverSourceId: String, mangaId: Int)? {
-        nil
+        guard !inLibrary, let config = child(sourceKey), let mangaId = Int(mangaKey) else { return nil }
+        return (config.parentKey, config.serverSourceId, mangaId)
     }
 
     /// D8: a manga that goes into the library loses its discard.
@@ -295,7 +297,10 @@ enum SuwayomiRecs {
         mangaKey: String,
         child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) },
         storeFor: (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
-    ) {}
+    ) {
+        guard let config = child(sourceKey), let mangaId = Int(mangaKey) else { return }
+        storeFor(config.parentKey).libraryAdded(mangaId: mangaId)
+    }
 
     // MARK: Explorar › Para ti (A3)
 
