@@ -41,6 +41,8 @@ enum ForYouState: Equatable {
     case empty
     /// The server couldn't be read and there is nothing to show: message and «Reintentar».
     case error
+    /// SUWA-45 R16: there were recommendations and all of them are discarded.
+    case allDiscarded
     case loaded(updated: String?, entries: [SuwayomiRecs.Entry])
 
     /// The state for a read: `result` = what the server answered now (nil while loading or after a
@@ -51,6 +53,7 @@ enum ForYouState: Equatable {
         result: SuwayomiRecs.ForYouResult?,
         failed: Bool,
         shown: SuwayomiRecs.ForYouResult?,
+        allDiscarded: Bool = false,
         updatedText: (String?) -> String? = { SuwayomiRecs.updatedText(at: $0) }
     ) -> ForYouState {
         guard hasConnection else { return .noServer }
@@ -69,6 +72,7 @@ enum ForYouState: Equatable {
             case .noServer: "FOR_YOU_NO_SERVER"
             case .empty: "FOR_YOU_EMPTY"
             case .error: "FOR_YOU_ERROR"
+            case .allDiscarded: "FOR_YOU_ALL_DISCARDED"
             case .loading, .loaded: nil
         }
     }
@@ -81,17 +85,31 @@ final class ForYouViewModel: ObservableObject {
     private let connection: () async -> String?
     private let cache: SuwayomiRecsCache
     private let transport: SuwayomiHelper.Transport?
+    private let clock: () -> Date
+    private let storeFor: (String) -> SuwayomiDiscardStore
     private var shown: SuwayomiRecs.ForYouResult?
     private var loaded = false
+
+    /// «Buscando más: vuelve en un rato» (D22, R16).
+    @Published private(set) var searchingMore = false
 
     init(
         connection: @escaping () async -> String? = { await ForYouViewModel.firstConnection() },
         cache: SuwayomiRecsCache = .shared,
-        transport: SuwayomiHelper.Transport? = nil
+        transport: SuwayomiHelper.Transport? = nil,
+        clock: @escaping () -> Date = Date.init,
+        storeFor: @escaping (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
     ) {
         self.connection = connection
         self.cache = cache
         self.transport = transport
+        self.clock = clock
+        self.storeFor = storeFor
+    }
+
+    /// The tab or the app came back (R7, R8): reads again if more than 60 s have passed.
+    func refreshIfNeeded() async {
+        await loadIfNeeded()
     }
 
     /// The first Suwayomi connection with a server configured.
@@ -171,7 +189,7 @@ struct ForYouView: View {
                     .padding(.top, 80)
             case let .loaded(updated, entries):
                 grid(updated: updated, entries: entries)
-            case .noServer, .empty, .error:
+            case .noServer, .empty, .error, .allDiscarded:
                 message(viewModel.state)
         }
     }

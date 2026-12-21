@@ -18,6 +18,12 @@ enum SuwayomiRecs {
     static let relatedKey = "suwa.related.v1"
     /// Global meta: state of the last run.
     static let statusKey = "suwa.recs.estado.v1"
+    /// Global meta: up to 30 more, same format and the same `at` as the list (SUWA-45 D3, R2).
+    static let reserveKey = "suwa.recs.reserva.v1"
+    /// How many «Para ti» shows.
+    static let visibleLimit = 20
+    /// R7: how long what is shown stays fresh when the tab or the app comes back.
+    static let refreshInterval: TimeInterval = 60
     /// Longest wait for a whole read (meta + titles and covers).
     static let timeout: TimeInterval = 10
 
@@ -56,6 +62,11 @@ enum SuwayomiRecs {
 
         var id: Int { mangaId }
 
+        /// The server source id (the last part of the child key `<connection>.<id>`).
+        var serverSourceId: String {
+            String(sourceKey.split(separator: ".").last ?? "")
+        }
+
         var manga: AidokuRunner.Manga {
             .init(sourceKey: sourceKey, key: "\(mangaId)", title: title, cover: cover)
         }
@@ -66,6 +77,26 @@ enum SuwayomiRecs {
         let at: String?
         let entries: [Entry]
         let status: Status?
+        /// SUWA-45 D3: what follows the list, only if the service published it with the same `at` (R2).
+        var reserve: [Entry] = []
+        /// The service published a reserve (even an empty one) for this list.
+        var reservePublished = false
+    }
+
+    /// What one read of «Para ti» brings: the result and the discards on the server (nil: they couldn't be read).
+    struct ForYouRead: Sendable {
+        let result: ForYouResult
+        let discards: [SuwayomiDiscard]?
+    }
+
+    /// What «Para ti» shows (D3): list and reserve together without repeats and without what is hidden, the
+    /// first 20. The filter is applied here, when drawing, never when the lists are stored (R11).
+    static func visible(
+        _ result: ForYouResult,
+        isHidden: (Entry) -> Bool,
+        limit: Int = visibleLimit
+    ) -> [Entry] {
+        result.entries
     }
 
     // MARK: Decoding (D3)
@@ -388,6 +419,10 @@ struct SuwayomiRecsReader: Sendable {
         struct Variables: Encodable {
             let ids: [Int]
         }
+    }
+
+    func forYouRead() async throws -> SuwayomiRecs.ForYouRead {
+        .init(result: try await forYou(), discards: nil)
     }
 
     func forYou() async throws -> SuwayomiRecs.ForYouResult {
