@@ -53,6 +53,16 @@ struct SuwayomiMangaFilterInput: Encodable, Sendable {
     var description: SuwayomiStringFilterInput?
     var genre: SuwayomiStringFilterInput?
     var status: SuwayomiMangaStatusFilterInput?
+    /// SUWA-46: the source of the manga (`LongString`, so a string).
+    var sourceId: SuwayomiSourceIdFilterInput?
+}
+
+struct SuwayomiSourceIdFilterInput: Encodable, Sendable {
+    var equalTo: String?
+
+    static func equalTo(_ value: String) -> Self {
+        .init(equalTo: value)
+    }
 }
 
 struct SuwayomiIntFilterInput: Encodable, Sendable {
@@ -71,6 +81,12 @@ struct SuwayomiIntFilterInput: Encodable, Sendable {
 struct SuwayomiStringFilterInput: Encodable, Sendable {
     var includesInsensitive: String?
     var notIncludesInsensitive: String?
+    /// SUWA-46: SQL `like` without case (`%`, `_`).
+    var likeInsensitive: String?
+
+    static func likeInsensitive(_ value: String) -> Self {
+        .init(likeInsensitive: value)
+    }
 
     static func includesInsensitive(_ value: String) -> Self {
         .init(includesInsensitive: value)
