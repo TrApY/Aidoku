@@ -2,18 +2,22 @@
 //  SuwayomiRecsDiscards.swift
 //  Aidoku
 //
-//  SUWA-45: «No me interesa». One global meta per discarded manga on the Suwayomi server.
+//  SUWA-45: «No me interesa». One global meta per discarded manga on the Suwayomi server
+//  (`suwa.recs.no.v1.<mangaId>`): the app writes and deletes them, the suwa-recs service only reads them.
+//  `SuwayomiRecsReader` stays read only (D24); everything that writes is here, and nothing else.
 //
 
 import AidokuRunner
 import Foundation
 
-/// A discarded manga as the server keeps it (`suwa.recs.no.v1.<mangaId>`).
+/// A discarded manga as the server keeps it.
 struct SuwayomiDiscard: Codable, Equatable, Sendable, Identifiable {
     let mangaId: Int
     let at: String?
     let title: String?
+    /// The server source id (`s`).
     let sourceId: String?
+    /// The manga's url on the source, as the SERVER has it (never the web address).
     let url: String?
 
     var id: Int { mangaId }
@@ -22,25 +26,71 @@ struct SuwayomiDiscard: Codable, Equatable, Sendable, Identifiable {
 /// Key and value of a discard (D1).
 enum SuwayomiDiscardCodec {
     static let prefix = "suwa.recs.no.v1."
+    static let maxTitle = 200
+    static let maxUrl = 1000
 
     static func key(_ mangaId: Int) -> String {
-        ""
+        "\(prefix)\(mangaId)"
     }
 
     static func mangaId(ofKey key: String) -> Int? {
-        nil
+        guard key.hasPrefix(prefix), let id = Int(key.dropFirst(prefix.count)), id > 0 else { return nil }
+        return id
     }
 
+    private struct Value: Encodable {
+        let v = 1
+        let at: String
+        let t: String
+        let s: String
+        let u: String
+    }
+
+    /// `{"v":1,"at":…,"t":…,"s":…,"u":…}` with the title cut at 200 and the url at 1000 characters.
     static func encode(title: String, sourceId: String, url: String, at: String) -> String {
-        ""
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let value = Value(at: at, t: String(title.prefix(maxTitle)), s: sourceId, u: String(url.prefix(maxUrl)))
+        return (try? encoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
+    private struct Raw: Decodable {
+        let v: Int?
+        let at: String?
+        let t: String?
+        let s: String?
+        let u: String?
+
+        enum CodingKeys: String, CodingKey { case v, at, t, s, u }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            v = try? container.decodeIfPresent(Int.self, forKey: .v)
+            at = try? container.decodeIfPresent(String.self, forKey: .at)
+            t = try? container.decodeIfPresent(String.self, forKey: .t)
+            s = (try? container.decodeIfPresent(String.self, forKey: .s))
+                ?? (try? container.decodeIfPresent(Int64.self, forKey: .s)).map { String($0) }
+            u = try? container.decodeIfPresent(String.self, forKey: .u)
+        }
+    }
+
+    /// A discard from its meta. The id of the key always counts; a broken value (or one that isn't `v` 1)
+    /// leaves the other fields empty (R4).
     static func decode(key: String, value: String?) -> SuwayomiDiscard? {
-        nil
+        guard let mangaId = mangaId(ofKey: key) else { return nil }
+        guard
+            let data = value?.data(using: .utf8),
+            let raw = try? JSONDecoder().decode(Raw.self, from: data),
+            raw.v == 1
+        else {
+            return .init(mangaId: mangaId, at: nil, title: nil, sourceId: nil, url: nil)
+        }
+        return .init(mangaId: mangaId, at: raw.at, title: raw.t, sourceId: raw.s?.isEmpty == false ? raw.s : nil, url: raw.u)
     }
 }
 
-/// Writes and reads the discards. Only these mutations, only with this key prefix (D24).
+/// Writes and reads the discards of one connection: the two mutations of D24 (set and delete a global meta
+/// whose key starts with `suwa.recs.no.v1.`) and the queries around them.
 struct SuwayomiRecsDiscards: Sendable {
     let parentKey: String
     let helper: SuwayomiHelper
@@ -52,66 +102,463 @@ struct SuwayomiRecsDiscards: Sendable {
         self.deadline = deadline
     }
 
+    // MARK: Payloads
+
+    private struct InfoPayload: Encodable {
+        let operationName = "SuwaDiscardInfo"
+        let variables: Variables
+        let query = """
+            query SuwaDiscardInfo($id: Int!) {
+              manga(id: $id) { title url sourceId }
+            }
+            """
+
+        struct Variables: Encodable { let id: Int }
+    }
+
+    private struct SetPayload: Encodable {
+        let operationName = "SuwaDiscardSet"
+        let variables: Variables
+        let query = """
+            mutation SuwaDiscardSet($key: String!, $value: String!) {
+              setGlobalMeta(input: {meta: {key: $key, value: $value}}) {
+                meta { key value }
+              }
+            }
+            """
+
+        struct Variables: Encodable {
+            let key: String
+            let value: String
+        }
+    }
+
+    private struct DeletePayload: Encodable {
+        let operationName = "SuwaDiscardDelete"
+        let variables: Variables
+        let query = """
+            mutation SuwaDiscardDelete($key: String!) {
+              deleteGlobalMeta(input: {key: $key}) {
+                meta { key value }
+              }
+            }
+            """
+
+        struct Variables: Encodable { let key: String }
+    }
+
+    private struct ListPayload: Encodable {
+        let operationName = "SuwaDiscardList"
+        let variables = Variables(prefix: SuwayomiDiscardCodec.prefix)
+        let query = """
+            query SuwaDiscardList($prefix: String!) {
+              descartes: metas(filter: {key: {startsWith: $prefix}}) {
+                nodes { key value }
+              }
+            }
+            """
+
+        struct Variables: Encodable { let prefix: String }
+    }
+
+    private struct CheckPayload: Encodable {
+        let operationName = "SuwaDiscardCheck"
+        let variables: Variables
+        let query = """
+            query SuwaDiscardCheck($key: String!) {
+              descartes: metas(condition: {key: $key}) {
+                nodes { key }
+              }
+            }
+            """
+
+        struct Variables: Encodable { let key: String }
+    }
+
+    private struct LibraryPayload: Encodable {
+        let operationName = "SuwaDiscardLibrary"
+        let variables: Variables
+        let query = """
+            query SuwaDiscardLibrary($ids: [Int!]!) {
+              mangas(filter: {id: {in: $ids}, inLibrary: {equalTo: true}}) {
+                nodes { id }
+              }
+            }
+            """
+
+        struct Variables: Encodable { let ids: [Int] }
+    }
+
+    // MARK: Answers (R9, R10: what must exist is not optional)
+
+    private struct InfoResponse: Decodable {
+        let data: DataContainer
+
+        struct DataContainer: Decodable {
+            let manga: Manga
+        }
+
+        struct Manga: Decodable {
+            let title: String
+            let url: String
+            let sourceId: String
+
+            enum CodingKeys: String, CodingKey { case title, url, sourceId }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                title = try container.decode(String.self, forKey: .title)
+                url = try container.decode(String.self, forKey: .url)
+                if let text = try? container.decode(String.self, forKey: .sourceId) {
+                    sourceId = text
+                } else {
+                    sourceId = String(try container.decode(Int64.self, forKey: .sourceId))
+                }
+            }
+        }
+    }
+
+    private struct SetResponse: Decodable {
+        let data: DataContainer
+
+        struct DataContainer: Decodable {
+            let setGlobalMeta: Payload
+        }
+
+        struct Payload: Decodable {
+            let meta: Meta
+        }
+
+        struct Meta: Decodable {
+            let key: String
+        }
+    }
+
+    private struct DeleteResponse: Decodable {
+        let data: DataContainer
+
+        struct DataContainer: Decodable {
+            let deleteGlobalMeta: Payload
+        }
+
+        /// The payload must exist; `meta` is null when the key wasn't there (nothing to delete is a success).
+        struct Payload: Decodable {
+            let meta: SetResponse.Meta?
+        }
+    }
+
+    private struct ListResponse: Decodable {
+        let data: DataContainer?
+
+        struct DataContainer: Decodable {
+            let descartes: SuwayomiRecs.MetaConnection?
+        }
+    }
+
+    private struct LibraryResponse: Decodable {
+        let data: DataContainer?
+
+        struct DataContainer: Decodable {
+            let mangas: Connection?
+        }
+
+        struct Connection: Decodable {
+            let nodes: [Node]?
+        }
+
+        struct Node: Decodable {
+            let id: Int
+        }
+    }
+
+    // MARK: Calls
+
+    private static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = .current
+        return formatter.string(from: date)
+    }
+
+    /// Discards a manga: its title, source and url are asked to the server right before writing (R13) and
+    /// the write only counts if the server answers with the same key (R9).
     func save(mangaId: Int, now: Date = Date()) async throws -> SuwayomiDiscard {
-        throw SourceError.networkError
+        try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            let info: InfoResponse = try await helper.request(
+                body: InfoPayload(variables: .init(id: mangaId)),
+                timeout: deadline
+            )
+            let key = SuwayomiDiscardCodec.key(mangaId)
+            let at = Self.timestamp(now)
+            let manga = info.data.manga
+            let value = SuwayomiDiscardCodec.encode(title: manga.title, sourceId: manga.sourceId, url: manga.url, at: at)
+            let response: SetResponse = try await helper.request(
+                body: SetPayload(variables: .init(key: key, value: value)),
+                timeout: deadline
+            )
+            guard response.data.setGlobalMeta.meta.key == key else { throw SourceError.networkError }
+            return SuwayomiDiscardCodec.decode(key: key, value: value)
+                ?? .init(mangaId: mangaId, at: at, title: manga.title, sourceId: manga.sourceId, url: manga.url)
+        }
     }
 
+    /// Takes a manga's discard away. A key that wasn't there is not an error.
     func delete(mangaId: Int) async throws {
-        throw SourceError.networkError
+        try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            let _: DeleteResponse = try await helper.request(
+                body: DeletePayload(variables: .init(key: SuwayomiDiscardCodec.key(mangaId))),
+                timeout: deadline
+            )
+        }
     }
 
+    /// Every discard on the server. `nodes: []` is «none»; a missing answer or one with errors is a failure (R10).
     func read() async throws -> [SuwayomiDiscard] {
-        throw SourceError.networkError
+        try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            let response: ListResponse = try await helper.request(body: ListPayload(), timeout: deadline)
+            guard let nodes = response.data?.descartes?.nodes else { throw SourceError.networkError }
+            return nodes.compactMap { node in
+                node.key.flatMap { SuwayomiDiscardCodec.decode(key: $0, value: node.value) }
+            }
+        }
     }
 
+    /// Whether the key of the manga exists on the server (after a write whose answer was lost, R12).
     func isStored(mangaId: Int) async throws -> Bool {
-        throw SourceError.networkError
+        try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            let response: ListResponse = try await helper.request(
+                body: CheckPayload(variables: .init(key: SuwayomiDiscardCodec.key(mangaId))),
+                timeout: deadline
+            )
+            guard let nodes = response.data?.descartes?.nodes else { throw SourceError.networkError }
+            return !nodes.isEmpty
+        }
     }
 
+    /// Which of the ids are in the library of the server (R14).
     func inLibrary(ids: [Int]) async throws -> Set<Int> {
-        throw SourceError.networkError
+        guard !ids.isEmpty else { return [] }
+        return try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            let response: LibraryResponse = try await helper.request(
+                body: LibraryPayload(variables: .init(ids: ids)),
+                timeout: deadline
+            )
+            guard let nodes = response.data?.mangas?.nodes else { throw SourceError.networkError }
+            return Set(nodes.map(\.id))
+        }
     }
 }
 
-/// The only owner of the discards of one connection (R11).
+/// The only owner of the discards of one connection (R11): «Para ti», «Relacionados», the manga page and
+/// «Descartados» all look at this object. It keeps what the server has plus what is being written, and a
+/// copy in Caches/.
 @MainActor
 final class SuwayomiDiscardStore: ObservableObject {
-    /// What is shown as discarded: the server's plus the local pending ones.
+    private enum Intent {
+        case discard(SuwayomiDiscard)
+        case restore
+    }
+
+    /// What is shown as discarded: the server's plus the local pending ones, minus the ones being restored.
     @Published private(set) var discards: [Int: SuwayomiDiscard] = [:]
 
+    private let api: SuwayomiRecsDiscards
+    private let cacheFile: URL?
+    private let now: () -> Date
+    private var confirmed: [Int: SuwayomiDiscard] = [:]
+    private var pending: [Int: Intent] = [:]
+    private var normalizedTitles: Set<String> = []
+    private var generation: [Int: Int] = [:]
+    private var counter = 0
+    private var chains: [Int: Task<Bool, Never>] = [:]
+    private var writeEpoch = 0
+    private var lastWrite: [Int: Int] = [:]
+
+    private static var stores: [String: SuwayomiDiscardStore] = [:]
+
+    /// The store of a connection: one for the whole app.
+    static func shared(for parentKey: String) -> SuwayomiDiscardStore {
+        if let store = stores[parentKey] { return store }
+        let store = SuwayomiDiscardStore(
+            parentKey: parentKey,
+            cacheDirectory: FileManager.default.cachesDirectory.appendingPathComponent("SuwayomiRecs", isDirectory: true)
+        )
+        stores[parentKey] = store
+        return store
+    }
+
+    /// `cacheDirectory` nil: memory only (tests).
     init(
         parentKey: String,
         transport: SuwayomiHelper.Transport? = nil,
         cacheDirectory: URL? = nil,
         deadline: TimeInterval = SuwayomiRecs.timeout,
         now: @escaping () -> Date = Date.init
-    ) {}
-
-    static func shared(for parentKey: String) -> SuwayomiDiscardStore {
-        SuwayomiDiscardStore(parentKey: parentKey)
+    ) {
+        self.api = SuwayomiRecsDiscards(parentKey: parentKey, transport: transport, deadline: deadline)
+        self.cacheFile = cacheDirectory?.appendingPathComponent("discards-\(parentKey.directoryName).json")
+        self.now = now
+        if
+            let cacheFile, let data = try? Data(contentsOf: cacheFile),
+            let stored = try? JSONDecoder().decode([SuwayomiDiscard].self, from: data)
+        {
+            confirmed = Dictionary(stored.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        publish()
     }
 
-    var count: Int { 0 }
+    var count: Int { discards.count }
 
+    /// The discards, the latest first (for «Descartados»).
+    var sorted: [SuwayomiDiscard] {
+        discards.values.sorted { ($0.at ?? "", $0.mangaId) > ($1.at ?? "", $1.mangaId) }
+    }
+
+    /// Whether a recommendation is hidden: its id, if the discard is of the same source (or the discard has
+    /// no source: a broken value), or the same normalized title whatever the id (R4, D6).
     func isDiscarded(mangaId: Int, title: String, serverSourceId: String) -> Bool {
-        false
+        if let discard = discards[mangaId], discard.sourceId == nil || discard.sourceId == serverSourceId {
+            return true
+        }
+        let normalized = GlobalSearch.normalizedTitle(title)
+        return !normalized.isEmpty && normalizedTitles.contains(normalized)
     }
 
+    // MARK: Reading
+
+    /// Call before a read starts: what is written after this point is not undone by that read (R12).
     func beginRead() -> Int {
-        0
+        writeEpoch
     }
 
-    func apply(serverDiscards: [SuwayomiDiscard], readToken: Int) async {}
+    /// The discards a read found. Whatever has a write pending, or finished one after the read began, keeps
+    /// its local state. Then the ones of manga already in the library are deleted (R14).
+    func apply(serverDiscards: [SuwayomiDiscard], readToken: Int) async {
+        let server = Dictionary(serverDiscards.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
+        var merged = confirmed
+        for id in Set(confirmed.keys).union(server.keys) {
+            if pending[id] != nil || (lastWrite[id] ?? 0) > readToken { continue }
+            merged[id] = server[id]
+        }
+        confirmed = merged
+        saveCopy()
+        publish()
 
+        let candidates = confirmed.keys.filter { pending[$0] == nil }.sorted()
+        guard
+            !candidates.isEmpty,
+            let inLibrary = try? await api.inLibrary(ids: Array(candidates.prefix(200))),
+            !inLibrary.isEmpty
+        else { return }
+        var deletions: [Task<Bool, Never>] = []
+        for id in inLibrary.sorted() where pending[id] == nil {
+            confirmed[id] = nil
+            deletions.append(enqueue(id, .restore))
+        }
+        saveCopy()
+        publish()
+        for deletion in deletions {
+            _ = await deletion.value
+        }
+    }
+
+    // MARK: Writing (R12: in series per manga, the last intention wins)
+
+    /// Discards a manga. It disappears at once; false if it couldn't be saved (then it is back).
     @discardableResult
     func discard(mangaId: Int, title: String, serverSourceId: String) async -> Bool {
-        false
+        let local = SuwayomiDiscard(
+            mangaId: mangaId, at: nil, title: title, sourceId: serverSourceId, url: nil
+        )
+        return await enqueue(mangaId, .discard(local)).value
     }
 
+    /// «Deshacer» / «Permitir que vuelva a salir». False if it couldn't be undone.
     @discardableResult
     func restore(mangaId: Int) async -> Bool {
-        false
+        await enqueue(mangaId, .restore).value
     }
 
-    func libraryAdded(mangaId: Int) {}
+    /// D8: the manga went into the library.
+    func libraryAdded(mangaId: Int) {
+        guard discards[mangaId] != nil else { return }
+        _ = enqueue(mangaId, .restore)
+    }
+
+    private func enqueue(_ mangaId: Int, _ intent: Intent) -> Task<Bool, Never> {
+        counter += 1
+        let ticket = counter
+        generation[mangaId] = ticket
+        pending[mangaId] = intent
+        publish()
+        let previous = chains[mangaId]
+        let task = Task { [self] in
+            _ = await previous?.value
+            return await perform(mangaId, intent, ticket)
+        }
+        chains[mangaId] = task
+        return task
+    }
+
+    private func perform(_ mangaId: Int, _ intent: Intent, _ ticket: Int) async -> Bool {
+        // a newer intention for this manga is queued behind: it decides
+        guard generation[mangaId] == ticket else { return true }
+        var succeeded = true
+        do {
+            switch intent {
+                case .discard:
+                    confirmed[mangaId] = try await api.save(mangaId: mangaId, now: now())
+                case .restore:
+                    try await api.delete(mangaId: mangaId)
+                    confirmed[mangaId] = nil
+            }
+        } catch {
+            // the answer may have been lost and the write not: read the key again before deciding
+            if let stored = try? await api.isStored(mangaId: mangaId) {
+                switch intent {
+                    case let .discard(local):
+                        if stored { confirmed[mangaId] = confirmed[mangaId] ?? local } else { succeeded = false }
+                    case .restore:
+                        if stored { succeeded = false } else { confirmed[mangaId] = nil }
+                }
+            } else {
+                succeeded = false
+            }
+            if !succeeded {
+                LogManager.logger.warn("Descarte de \(mangaId) sin guardar: \(error)")
+            }
+        }
+        writeEpoch += 1
+        lastWrite[mangaId] = writeEpoch
+        if generation[mangaId] == ticket {
+            pending[mangaId] = nil
+        }
+        saveCopy()
+        publish()
+        return succeeded
+    }
+
+    // MARK: State
+
+    private func publish() {
+        var visible = confirmed
+        for (id, intent) in pending {
+            switch intent {
+                case let .discard(local): visible[id] = visible[id] ?? local
+                case .restore: visible[id] = nil
+            }
+        }
+        normalizedTitles = Set(visible.values.compactMap { $0.title.map(GlobalSearch.normalizedTitle) }.filter { !$0.isEmpty })
+        if visible != discards {
+            discards = visible
+        }
+    }
+
+    private func saveCopy() {
+        guard let cacheFile else { return }
+        cacheFile.deletingLastPathComponent().createDirectory()
+        if let data = try? JSONEncoder().encode(confirmed.values.sorted { $0.mangaId < $1.mangaId }) {
+            try? data.write(to: cacheFile, options: .atomic)
+        }
+    }
 }
