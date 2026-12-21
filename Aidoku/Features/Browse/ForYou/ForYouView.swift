@@ -80,9 +80,18 @@ enum ForYouState: Equatable {
     }
 }
 
+/// The banner under «Para ti» (D17, D20).
+enum ForYouNotice: Equatable {
+    /// «Descartado · Deshacer» (5 s).
+    case discarded(mangaId: Int, title: String)
+    /// «No se ha podido guardar»: the card is back.
+    case saveFailed
+}
+
 @MainActor
 final class ForYouViewModel: ObservableObject {
     @Published private(set) var state: ForYouState = .loading
+    @Published private(set) var notice: ForYouNotice?
     /// «Buscando más: vuelve en un rato» (D22, R16).
     @Published private(set) var searchingMore = false
 
@@ -104,6 +113,7 @@ final class ForYouViewModel: ObservableObject {
         cache: SuwayomiRecsCache = .shared,
         transport: SuwayomiHelper.Transport? = nil,
         clock: @escaping () -> Date = Date.init,
+        noticeDuration: TimeInterval = 5,
         storeFor: @escaping (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
     ) {
         self.connection = connection
@@ -119,6 +129,12 @@ final class ForYouViewModel: ObservableObject {
             UserDefaults.standard.string(forKey: "\($0).server") != nil
         }
     }
+
+    /// «No me interesa» (D17).
+    func discard(_ entry: SuwayomiRecs.Entry) async {}
+
+    /// «Deshacer» inside the 5 s (R15).
+    func undo() async {}
 
     /// The tab was opened, came back, or the app became active (R7, R8): the first time it reads; after that,
     /// only if more than 60 s have passed since the last read (one query: list, reserve, state and discards).
