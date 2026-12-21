@@ -1,0 +1,90 @@
+# Tabla de géneros de suwa-recs.
+# Las claves están ya normalizadas (minúsculas, sin tildes ni signos); el valor es el género canónico.
+# Se compara siempre la forma canónica, así «Acción», «accion» y «Action» son el mismo género.
+sinonimos:
+  accion: action
+  aventura: adventure
+  aventuras: adventure
+  artes marciales: martial arts
+  ciencia ficcion: science fiction
+  sci fi: science fiction
+  scifi: science fiction
+  fantasia: fantasy
+  comedia: comedy
+  drama: drama
+  dramatico: drama
+  romance: romance
+  romantico: romance
+  misterio: mystery
+  suspenso: thriller
+  suspense: thriller
+  thriller: thriller
+  terror: horror
+  horror: horror
+  sobrenatural: supernatural
+  supernatural: supernatural
+  psicologico: psychological
+  historico: historical
+  deportes: sports
+  deporte: sports
+  vida escolar: school life
+  escolar: school life
+  recuentos de la vida: slice of life
+  recuento de la vida: slice of life
+  slice of life: slice of life
+  superpoderes: superpowers
+  super poderes: superpowers
+  reencarnacion: reincarnation
+  regresion: regression
+  transmigracion: transmigration
+  cultivacion: cultivation
+  apocaliptico: apocalyptic
+  post apocaliptico: apocalyptic
+  supervivencia: survival
+  tragedia: tragedy
+  crimen: crime
+  guerra: war
+  magia: magic
+  juego: game
+  juegos: game
+  realidad virtual: virtual reality
+  monstruos: monsters
+  demonios: demons
+  bestias: beasts
+  venganza: revenge
+  villano: villain
+  medico: medical
+  militar: military
+  familia: family
+  girls love: yuri
+  boys love: yaoi
+  harem: harem
+  ecchi: ecchi
+  isekai: isekai
+  murim: murim
+  mecha: mecha
+  gore: gore
+  adulto: adult
+  adult: adult
+  adultos: adult
+  erotico: smut
+  # SUWA-46 R1: the three pairs the table didn't join
+  sistemas: sistema
+  cultivo: cultivation
+  shonen: shounen
+
+# Tipo y edad: no son géneros; se guardan aparte.
+tipo_edad:
+  - manga
+  - manhwa
+  - manhua
+  - webtoon
+  - "+15"
+  - "+18"
+
+# Géneros (canónicos) o marcas de edad que cuentan como contenido adulto (EXCLUIR_ADULTO).
+adulto:
+  - "+18"
+  - adult
+  - hentai
+  - smut
