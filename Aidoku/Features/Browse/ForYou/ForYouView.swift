@@ -99,7 +99,9 @@ final class ForYouViewModel: ObservableObject {
     private let cache: SuwayomiRecsCache
     private let transport: SuwayomiHelper.Transport?
     private let clock: () -> Date
+    private let noticeDuration: TimeInterval
     private let storeFor: (String) -> SuwayomiDiscardStore
+    private var noticeTask: Task<Void, Never>?
     /// What the service wrote, as it came: the discards are applied when drawing (R11).
     private var shown: SuwayomiRecs.ForYouResult?
     private var store: SuwayomiDiscardStore?
@@ -120,6 +122,7 @@ final class ForYouViewModel: ObservableObject {
         self.cache = cache
         self.transport = transport
         self.clock = clock
+        self.noticeDuration = noticeDuration
         self.storeFor = storeFor
     }
 
@@ -130,11 +133,36 @@ final class ForYouViewModel: ObservableObject {
         }
     }
 
-    /// «No me interesa» (D17).
-    func discard(_ entry: SuwayomiRecs.Entry) async {}
+    /// «No me interesa» (D17): the card goes at once (the store hides it before writing), the notice is up for
+    /// 5 s and, if the server doesn't keep it, the card comes back saying so (D20). No hidden queue.
+    func discard(_ entry: SuwayomiRecs.Entry) async {
+        guard let store else { return }
+        show(.discarded(mangaId: entry.mangaId, title: entry.title))
+        if await store.discard(mangaId: entry.mangaId, title: entry.title, serverSourceId: entry.serverSourceId) == false {
+            show(.saveFailed)
+        }
+    }
 
-    /// «Deshacer» inside the 5 s (R15).
-    func undo() async {}
+    /// «Deshacer» inside the 5 s: the card goes back to its place (R15).
+    func undo() async {
+        guard let store, case let .discarded(mangaId, _) = notice else { return }
+        show(nil)
+        if await store.restore(mangaId: mangaId) == false {
+            show(.saveFailed)
+        }
+    }
+
+    private func show(_ notice: ForYouNotice?) {
+        noticeTask?.cancel()
+        self.notice = notice
+        guard notice != nil else { return }
+        let nanoseconds = UInt64(noticeDuration * 1_000_000_000)
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
+    }
 
     /// The tab was opened, came back, or the app became active (R7, R8): the first time it reads; after that,
     /// only if more than 60 s have passed since the last read (one query: list, reserve, state and discards).
@@ -268,6 +296,38 @@ struct ForYouView: View {
         .onReceive(NotificationCenter.default.publisher(for: .forYouTabShown)) { _ in
             Task { await viewModel.refreshIfNeeded() }
         }
+        .overlay(alignment: .bottom) {
+            noticeBar
+        }
+        .animation(.easeInOut(duration: 0.25), value: viewModel.notice)
+    }
+
+    /// «Descartado · Deshacer» (5 s) or «No se ha podido guardar».
+    @ViewBuilder
+    private var noticeBar: some View {
+        if let notice = viewModel.notice {
+            HStack(spacing: 6) {
+                switch notice {
+                    case .discarded:
+                        Text(NSLocalizedString("FOR_YOU_DISCARDED"))
+                        Text("·").foregroundStyle(.secondary)
+                        Button(NSLocalizedString("FOR_YOU_UNDO")) {
+                            Task { await viewModel.undo() }
+                        }
+                        .fontWeight(.semibold)
+                    case .saveFailed:
+                        Image(systemName: "exclamationmark.triangle")
+                        Text(NSLocalizedString("FOR_YOU_SAVE_FAILED"))
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(radius: 4, y: 2)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     @ViewBuilder
@@ -314,8 +374,39 @@ struct ForYouView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(entries) { entry in
                     card(entry)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
+            .animation(.easeInOut(duration: 0.25), value: entries.map(\.mangaId))
+            if viewModel.searchingMore {
+                Text(NSLocalizedString("FOR_YOU_SEARCHING_MORE"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    /// The same option as the «···» button, on long press (D17).
+    private func discardButton(_ entry: SuwayomiRecs.Entry) -> some View {
+        Button(role: .destructive) {
+            Task { await viewModel.discard(entry) }
+        } label: {
+            Label(NSLocalizedString("FOR_YOU_NOT_INTERESTED"), systemImage: "hand.thumbsdown")
+        }
+    }
+
+    private func menuButton(_ entry: SuwayomiRecs.Entry) -> some View {
+        Menu {
+            discardButton(entry)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.55), in: Circle())
+                .contentShape(Circle())
         }
     }
 
@@ -342,5 +433,12 @@ struct ForYouView: View {
             }
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            menuButton(entry)
+                .padding(6)
+        }
+        .contextMenu {
+            discardButton(entry)
+        }
     }
 }

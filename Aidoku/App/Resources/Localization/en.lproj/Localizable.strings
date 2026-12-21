@@ -970,3 +970,8 @@
 "SUWAYOMI_REMOVE_CONNECTION" = "Remove Connection";
 "SUWAYOMI_REMOVE_CONNECTION_CONFIRM" = "All the server sources will be removed too, with their settings and tracking. The library isn't deleted.";
 "FOR_YOU_ALL_DISCARDED" = "You have discarded every recommendation for now";
+"FOR_YOU_NOT_INTERESTED" = "Not interested";
+"FOR_YOU_DISCARDED" = "Discarded";
+"FOR_YOU_UNDO" = "Undo";
+"FOR_YOU_SAVE_FAILED" = "Couldn't be saved";
+"FOR_YOU_SEARCHING_MORE" = "Looking for more: come back in a while";

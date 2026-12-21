@@ -843,3 +843,8 @@
 "SUWAYOMI_REMOVE_CONNECTION" = "Quitar la conexión";
 "SUWAYOMI_REMOVE_CONNECTION_CONFIRM" = "Se quitarán también todas las fuentes del servidor, con sus ajustes y su seguimiento. La biblioteca no se borra.";
 "FOR_YOU_ALL_DISCARDED" = "Has descartado todas las recomendaciones de ahora";
+"FOR_YOU_NOT_INTERESTED" = "No me interesa";
+"FOR_YOU_DISCARDED" = "Descartado";
+"FOR_YOU_UNDO" = "Deshacer";
+"FOR_YOU_SAVE_FAILED" = "No se ha podido guardar";
+"FOR_YOU_SEARCHING_MORE" = "Buscando más: vuelve en un rato";
