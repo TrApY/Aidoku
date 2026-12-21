@@ -212,32 +212,54 @@ actor SuwayomiSearchLimiter {
 
     private let limit: Int
     private var running = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var nextId = 0
 
     init(limit: Int = SuwayomiSearchLimiter.maxConcurrentSearches) {
         self.limit = limit
     }
 
+    /// Runs `operation` when there is a free slot. A search that is cancelled while it waits for its turn
+    /// leaves the queue with a `CancellationError` and never takes (nor loses) a slot (SUWA-46 R6).
     func run<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
-        await acquire()
+        try await acquire()
         defer { release() }
+        try Task.checkCancellation()
         return try await operation()
     }
 
-    private func acquire() async {
+    private func acquire() async throws {
         if running < limit {
             running += 1
             return
         }
+        nextId += 1
+        let id = nextId
         // the slot is handed over by `release` (running stays the same)
-        await withCheckedContinuation { waiting.append($0) }
+        let granted = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    waiting.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiting(id) }
+        }
+        if !granted { throw CancellationError() }
+    }
+
+    private func cancelWaiting(_ id: Int) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(returning: false)
     }
 
     private func release() {
         if waiting.isEmpty {
             running -= 1
         } else {
-            waiting.removeFirst().resume()
+            waiting.removeFirst().continuation.resume(returning: true)
         }
     }
 }

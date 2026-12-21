@@ -49,23 +49,171 @@ struct SuwayomiTagSearchApi: Sendable {
         self.limiter = limiter ?? SuwayomiSearchLimiter.shared(for: parentKey)
     }
 
-    /// The filters of every source of the server (R4: one query when the screen opens).
-    func loadFilters() async throws -> [String: [SuwayomiSourceFilter]] {
-        throw SourceError.networkError
+    private struct FiltersPayload: Encodable {
+        let operationName = "SuwaTagFilters"
+        let query = """
+            query SuwaTagFilters {
+              sources {
+                nodes {
+                  id
+                  filters {
+                    __typename
+                    ... on HeaderFilter { name }
+                    ... on SelectFilter { name values }
+                    ... on GroupFilter {
+                      name
+                      filters {
+                        __typename
+                        ... on CheckBoxFilter { name }
+                        ... on TriStateFilter { name }
+                        ... on SelectFilter { name values }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """
     }
 
-    /// `type: SEARCH`, no `query`, with `filters` (R2). Page 1 is the first.
+    private struct FetchPayload: Encodable {
+        let operationName = "FetchSourceMangaByTag"
+        let variables: Variables
+        let query = """
+            mutation FetchSourceMangaByTag($source: LongString!, $type: FetchSourceMangaType!, $page: Int!, $filters: [FilterChangeInput!]) {
+              fetchSourceManga(input: {source: $source, type: $type, page: $page, filters: $filters}) {
+                mangas {
+                  id
+                  title
+                  thumbnailUrl
+                  inLibrary
+                }
+                hasNextPage
+              }
+            }
+            """
+
+        struct Variables: Encodable {
+            let source: String
+            let type = "SEARCH"
+            let page: Int
+            let filters: [SuwayomiFilterChange]
+        }
+    }
+
+    private struct KnownPayload: Encodable {
+        let operationName = "SuwaTagKnown"
+        let variables: Variables
+        let query = """
+            query SuwaTagKnown($filter: MangaFilterInput!) {
+              mangas(filter: $filter) {
+                nodes { id title thumbnailUrl inLibrary genre }
+              }
+            }
+            """
+
+        struct Variables: Encodable {
+            let filter: SuwayomiMangaFilterInput
+        }
+    }
+
+    private struct FiltersResponse: Decodable {
+        let data: DataContainer
+
+        struct DataContainer: Decodable {
+            let sources: Sources
+        }
+
+        struct Sources: Decodable {
+            let nodes: [Node]
+        }
+
+        struct Node: Decodable {
+            let id: String
+            let filters: [SuwayomiSourceFilter]
+        }
+    }
+
+    private struct KnownResponse: Decodable {
+        let data: DataContainer
+
+        struct DataContainer: Decodable {
+            let mangas: Connection
+        }
+
+        struct Connection: Decodable {
+            let nodes: [SuwayomiMangaNode]
+        }
+    }
+
+    private func entries(_ nodes: [SuwayomiMangaNode], serverSourceId: String, baseUrl: URL) -> [SuwayomiTagEntry] {
+        let sourceKey = SuwayomiServerSourceConfig.key(parentKey: parentKey, serverSourceId: serverSourceId)
+        return nodes.compactMap { node in
+            guard let id = node.id, let title = node.title, !title.isEmpty else { return nil }
+            return SuwayomiTagEntry(
+                mangaId: id,
+                sourceKey: sourceKey,
+                title: title,
+                cover: node.thumbnailUrl.flatMap { URL(string: $0, relativeTo: baseUrl)?.absoluteString },
+                inLibrary: node.inLibrary ?? false
+            )
+        }
+    }
+
+    /// The filters of every source of the server (R4: one query when the screen opens).
+    func loadFilters() async throws -> [String: [SuwayomiSourceFilter]] {
+        try await SuwayomiRecs.withDeadline(SuwayomiServerSources.sourcesTimeout) { [self] in
+            let response: FiltersResponse = try await helper.request(body: FiltersPayload(), timeout: SuwayomiServerSources.sourcesTimeout)
+            return Dictionary(response.data.sources.nodes.map { ($0.id, $0.filters) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    /// `type: SEARCH`, no `query`, with `filters` (R2). Page 1 is the first. The deadline starts when the
+    /// search gets its turn in the limiter (R6).
     func fetch(serverSourceId: String, change: SuwayomiFilterChange, page: Int) async throws -> SuwayomiTagPage {
-        throw SourceError.networkError
+        try await limiter.run { [self] in
+            try await SuwayomiRecs.withDeadline(deadline) { [self] in
+                let baseUrl = try helper.getConfiguredServer()
+                let response: SuwayomiFetchSourceMangaResponse = try await helper.request(
+                    body: FetchPayload(variables: .init(source: serverSourceId, page: page, filters: [change])),
+                    timeout: deadline
+                )
+                let result = response.data.fetchSourceManga
+                return SuwayomiTagPage(
+                    entries: entries(result.mangas, serverSourceId: serverSourceId, baseUrl: baseUrl),
+                    hasNextPage: result.hasNextPage
+                )
+            }
+        }
     }
 
     /// What the server already knows of a source with that tag (R5), the whole list.
     func known(serverSourceId: String, tag: String) async throws -> [SuwayomiTagEntry] {
-        throw SourceError.networkError
+        let patterns = Self.likePatterns(for: tag)
+        guard !patterns.isEmpty else { return [] }
+        let filter = SuwayomiMangaFilterInput(
+            and: [
+                .init(sourceId: .equalTo(serverSourceId)),
+                .init(or: patterns.map { .init(genre: .likeInsensitive($0)) })
+            ]
+        )
+        return try await limiter.run { [self] in
+            try await SuwayomiRecs.withDeadline(deadline) { [self] in
+                let baseUrl = try helper.getConfiguredServer()
+                let response: KnownResponse = try await helper.request(body: KnownPayload(variables: .init(filter: filter)), timeout: deadline)
+                // the pattern is wide on purpose: the canonical genre decides («Magia» isn't «Magia negra»)
+                let matching = response.data.mangas.nodes.filter { node in
+                    (node.genre ?? []).contains { SuwayomiGenres.same($0, tag) }
+                }
+                return entries(matching, serverSourceId: serverSourceId, baseUrl: baseUrl)
+            }
+        }
     }
 
     /// The `like` patterns of the spellings of a tag: vowels are `_`, so with and without accent match (R5).
     static func likePatterns(for tag: String) -> [String] {
-        []
+        SuwayomiGenres.spellings(of: tag).map { spelling in
+            "%" + String(spelling.map { "aeiou".contains($0) ? "_" : $0 }) + "%"
+        }
     }
 }
