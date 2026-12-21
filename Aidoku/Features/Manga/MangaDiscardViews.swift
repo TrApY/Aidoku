@@ -71,6 +71,8 @@ struct DiscardNoticeBar: View {
             }
         }
         .font(.subheadline)
+        .lineLimit(1)
+        .fixedSize()
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.regularMaterial, in: Capsule())
@@ -90,7 +92,7 @@ struct MangaDiscardRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 Task {
                     if discarded {
@@ -105,6 +107,8 @@ struct MangaDiscardRow: View {
                     systemImage: discarded ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                 )
                 .font(.system(size: 14, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 14)
                 .frame(height: 32)
                 .foregroundStyle(discarded ? Color.white : Color.accentColor)
@@ -112,14 +116,15 @@ struct MangaDiscardRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
+            // under the button, so neither of them is squeezed
             if let current = notice.notice {
                 DiscardNoticeBar(notice: current) {
                     Task { await notice.undo(store: store) }
                 }
                 .transition(.opacity)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.easeInOut(duration: 0.2), value: notice.notice)
         .padding(.horizontal, 20)
         .padding(.bottom, 16)
