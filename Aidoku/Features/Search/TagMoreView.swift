@@ -25,17 +25,148 @@ final class TagMoreModel: ObservableObject {
     /// The last page couldn't be read: the entries stay and it can be tried again.
     @Published private(set) var loadFailed = false
 
-    init(kind: TagMoreKind, firstEntries: [TagSearchEntry], hasMore: Bool, pageSize: Int = 30) {}
+    private let kind: TagMoreKind
+    private let pageSize: Int
+    /// Filter: the next page to ask. Local: how many of the list are shown.
+    private var nextPage = 2
+    private var shown = 0
+    private var task: Task<Void, Never>?
+
+    init(kind: TagMoreKind, firstEntries: [TagSearchEntry], hasMore: Bool, pageSize: Int = 30) {
+        self.kind = kind
+        self.pageSize = pageSize
+        switch kind {
+            case .filter:
+                entries = firstEntries
+                self.hasMore = hasMore
+            case let .local(all):
+                shown = min(pageSize, all.count)
+                entries = Array(all.prefix(shown))
+                self.hasMore = shown < all.count
+        }
+    }
+
+    deinit {
+        task?.cancel()
+    }
 
     /// The next page (does nothing if one is loading or there is no more).
-    func loadMore() async {}
+    func loadMore() async {
+        guard hasMore, !isLoading else { return }
+        switch kind {
+            case let .local(all):
+                shown = min(shown + pageSize, all.count)
+                entries = Array(all.prefix(shown))
+                hasMore = shown < all.count
+            case let .filter(serverSourceId, change, api):
+                isLoading = true
+                loadFailed = false
+                let page = nextPage
+                let loading = Task { [weak self] in
+                    do {
+                        let result = try await api.fetch(serverSourceId: serverSourceId, change: change, page: page)
+                        guard !Task.isCancelled else { return }
+                        self?.append(result)
+                    } catch {
+                        // closing the screen cancels this: nothing to paint then
+                        guard !Task.isCancelled, !(error is CancellationError) else { return }
+                        self?.fail()
+                    }
+                }
+                task = loading
+                await loading.value
+        }
+    }
 
-    func cancel() {}
+    private func append(_ page: SuwayomiTagPage) {
+        let known = Set(entries.map(\.id))
+        entries += page.entries.map(TagSearchEntry.init).filter { !known.contains($0.id) }
+        hasMore = page.hasNextPage
+        nextPage += 1
+        isLoading = false
+    }
+
+    private func fail() {
+        loadFailed = true
+        isLoading = false
+    }
+
+    func cancel() {
+        task?.cancel()
+        isLoading = false
+    }
 }
 
 extension TagSearchModel {
     /// The grid of «Ver más» of a row (nil if the row has no more).
     func moreModel(for rowId: String, pageSize: Int = 30) -> TagMoreModel? {
-        nil
+        guard let row = rows.first(where: { $0.id == rowId }), let kind = moreKinds[rowId] else { return nil }
+        let hasMore: Bool
+        switch row.state {
+            case let .library(_, more), let .byFilter(_, more), let .known(_, more): hasMore = more
+            default: return nil
+        }
+        guard hasMore else { return nil }
+        return TagMoreModel(kind: kind, firstEntries: row.state.entries, hasMore: hasMore, pageSize: pageSize)
+    }
+}
+
+/// «Ver más»: a grid with the manga of a row (D7).
+struct TagMoreView: View {
+    @StateObject private var model: TagMoreModel
+    @EnvironmentObject private var path: NavigationCoordinator
+
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12, alignment: .top)]
+
+    init(model: @autoclosure @escaping () -> TagMoreModel) {
+        self._model = StateObject(wrappedValue: model())
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                ForEach(model.entries) { entry in
+                    card(entry)
+                        .onAppear {
+                            if entry.id == model.entries.last?.id {
+                                Task { await model.loadMore() }
+                            }
+                        }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            if model.isLoading {
+                ProgressView().padding()
+            }
+            if model.loadFailed {
+                VStack(spacing: 8) {
+                    Text(NSLocalizedString("SEARCH_SOURCE_NO_RESPONSE"))
+                        .foregroundStyle(.secondary)
+                    Button(NSLocalizedString("RETRY")) {
+                        Task { await model.loadMore() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding()
+            }
+        }
+        .onDisappear { /* a manga page covers this one: it keeps loading; it is cancelled when released */ }
+    }
+
+    private func card(_ entry: TagSearchEntry) -> some View {
+        let source = SourceManager.shared.store.source(for: entry.sourceKey)
+        return Button {
+            path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: entry.inLibrary)
+                Text(entry.title)
+                    .font(.footnote)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .buttonStyle(.plain)
     }
 }

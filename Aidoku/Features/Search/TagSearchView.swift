@@ -96,6 +96,8 @@ final class TagSearchModel: ObservableObject {
     private let previewCount: Int
     private let tasks = TagSearchTasks()
     private var started = false
+    /// Where the rest of each row comes from, for «Ver más» (D7).
+    var moreKinds: [String: TagMoreKind] = [:]
 
     init(
         tag: String,
@@ -131,7 +133,8 @@ final class TagSearchModel: ObservableObject {
             await self?.begin(ordered)
             let manga = await loadLibrary()
             if Task.isCancelled { return }
-            await self?.update(Self.libraryRowId, Self.libraryState(tag: tag, manga: manga, preview: preview))
+            let library = Self.libraryState(tag: tag, manga: manga, preview: preview)
+            await self?.update(Self.libraryRowId, library.state, more: library.all.map { .local($0) })
             // one read of the filters per connection, valid while the screen lives (R4)
             var filters: [String: Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>] = [:]
             for source in ordered where filters[source.parentKey] == nil {
@@ -143,8 +146,8 @@ final class TagSearchModel: ObservableObject {
                     guard let read = filters[source.parentKey] else { continue }
                     let api = apiFor(source.parentKey)
                     group.addTask { [weak self] in
-                        if let state = await Self.search(tag: tag, source: source, filters: read, api: api, preview: preview) {
-                            await self?.update(source.key, state)
+                        if let outcome = await Self.search(tag: tag, source: source, filters: read, api: api, preview: preview) {
+                            await self?.update(source.key, outcome.state, more: outcome.more)
                         }
                     }
                 }
@@ -174,8 +177,9 @@ final class TagSearchModel: ObservableObject {
         refreshNothingFound()
     }
 
-    private func update(_ id: String, _ state: TagSearchRowState) {
+    private func update(_ id: String, _ state: TagSearchRowState, more: TagMoreKind? = nil) {
         guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        moreKinds[id] = more
         rows[index].state = state
         refreshNothingFound()
     }
@@ -186,12 +190,19 @@ final class TagSearchModel: ObservableObject {
     }
 
     /// «En tu biblioteca»: by canonical genre, from what the app already has (R11).
-    private nonisolated static func libraryState(tag: String, manga: [AidokuRunner.Manga], preview: Int) -> TagSearchRowState {
+    private nonisolated static func libraryState(
+        tag: String, manga: [AidokuRunner.Manga], preview: Int
+    ) -> (state: TagSearchRowState, all: [TagSearchEntry]?) {
         let entries = manga
             .filter { ($0.tags ?? []).contains { SuwayomiGenres.same($0, tag) } }
             .map { TagSearchEntry(sourceKey: $0.sourceKey, key: $0.key, title: $0.title, cover: $0.cover, inLibrary: true) }
-        guard !entries.isEmpty else { return .noResults }
-        return .library(Array(entries.prefix(preview)), hasMore: entries.count > preview)
+        guard !entries.isEmpty else { return (.noResults, nil) }
+        return (.library(Array(entries.prefix(preview)), hasMore: entries.count > preview), entries)
+    }
+
+    private struct Outcome {
+        let state: TagSearchRowState
+        var more: TagMoreKind?
     }
 
     /// One server source (D4): its filter, else what the server knows, else the message. nil: cancelled.
@@ -201,25 +212,30 @@ final class TagSearchModel: ObservableObject {
         filters: Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>,
         api: SuwayomiTagSearchApi,
         preview: Int
-    ) async -> TagSearchRowState? {
+    ) async -> Outcome? {
         let all: [String: [SuwayomiSourceFilter]]
         switch await filters.value {
             case let .success(value): all = value
-            case .failure: return Task.isCancelled ? nil : .failed
+            case .failure: return Task.isCancelled ? nil : Outcome(state: .failed)
         }
         do {
             switch SuwayomiTagPlan.make(tag: tag, filters: all[source.serverSourceId] ?? []) {
                 case let .filter(change):
                     let page = try await api.fetch(serverSourceId: source.serverSourceId, change: change, page: 1)
-                    return page.entries.isEmpty ? .noResults : .byFilter(page.entries.map(TagSearchEntry.init), hasMore: page.hasNextPage)
+                    if page.entries.isEmpty { return Outcome(state: .noResults) }
+                    return Outcome(
+                        state: .byFilter(page.entries.map(TagSearchEntry.init), hasMore: page.hasNextPage),
+                        more: .filter(serverSourceId: source.serverSourceId, change: change, api: api)
+                    )
                 case let .unmatched(hasGenreFilter):
                     let known = try await api.known(serverSourceId: source.serverSourceId, tag: tag)
-                    if known.isEmpty { return hasGenreFilter ? .noTag : .unsupported }
-                    return .known(known.prefix(preview).map(TagSearchEntry.init), hasMore: known.count > preview)
+                    if known.isEmpty { return Outcome(state: hasGenreFilter ? .noTag : .unsupported) }
+                    let all = known.map(TagSearchEntry.init)
+                    return Outcome(state: .known(Array(all.prefix(preview)), hasMore: all.count > preview), more: .local(all))
             }
         } catch {
             // a cancellation is never «No respondió» (R7)
-            return Task.isCancelled || error is CancellationError ? nil : .failed
+            return Task.isCancelled || error is CancellationError ? nil : Outcome(state: .failed)
         }
     }
 }
@@ -304,6 +320,12 @@ struct TagSearchView: View {
             }
             Text(row.title)
             Spacer()
+            if let more = model.moreModel(for: row.id) {
+                Button(NSLocalizedString("VIEW_MORE")) {
+                    path.push(TagMoreView(model: more), title: row.title)
+                }
+                .font(.body)
+            }
         }
         .textCase(nil)
         .font(.headline)
