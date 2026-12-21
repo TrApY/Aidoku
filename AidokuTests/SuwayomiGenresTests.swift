@@ -100,7 +100,7 @@ enum TagFixture {
             #expect(SuwayomiGenres.canonical(parts[0]) == parts[1], "\(parts[0])")
             lines += 1
         }
-        #expect(lines > 70)
+        #expect(lines == 69) // 66 of generos.yaml + the 3 pairs of R1
     }
 
     @Test func spellingsListEveryNameOfAGenre() {
