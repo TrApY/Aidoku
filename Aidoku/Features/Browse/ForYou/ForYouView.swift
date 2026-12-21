@@ -8,6 +8,7 @@
 //
 
 import AidokuRunner
+import Combine
 import SwiftUI
 
 /// The tabs of Explorar, in their order in the segmented control.
@@ -58,7 +59,8 @@ enum ForYouState: Equatable {
     ) -> ForYouState {
         guard hasConnection else { return .noServer }
         if let result {
-            return result.entries.isEmpty ? .empty : .loaded(updated: updatedText(result.at), entries: result.entries)
+            if result.entries.isEmpty { return allDiscarded ? .allDiscarded : .empty }
+            return .loaded(updated: updatedText(result.at), entries: result.entries)
         }
         if let shown, !shown.entries.isEmpty {
             return .loaded(updated: updatedText(shown.at), entries: shown.entries)
@@ -81,17 +83,21 @@ enum ForYouState: Equatable {
 @MainActor
 final class ForYouViewModel: ObservableObject {
     @Published private(set) var state: ForYouState = .loading
+    /// «Buscando más: vuelve en un rato» (D22, R16).
+    @Published private(set) var searchingMore = false
 
     private let connection: () async -> String?
     private let cache: SuwayomiRecsCache
     private let transport: SuwayomiHelper.Transport?
     private let clock: () -> Date
     private let storeFor: (String) -> SuwayomiDiscardStore
+    /// What the service wrote, as it came: the discards are applied when drawing (R11).
     private var shown: SuwayomiRecs.ForYouResult?
+    private var store: SuwayomiDiscardStore?
+    private var subscription: AnyCancellable?
     private var loaded = false
-
-    /// «Buscando más: vuelve en un rato» (D22, R16).
-    @Published private(set) var searchingMore = false
+    private var reading = false
+    private var lastRead: Date?
 
     init(
         connection: @escaping () async -> String? = { await ForYouViewModel.firstConnection() },
@@ -107,11 +113,6 @@ final class ForYouViewModel: ObservableObject {
         self.storeFor = storeFor
     }
 
-    /// The tab or the app came back (R7, R8): reads again if more than 60 s have passed.
-    func refreshIfNeeded() async {
-        await loadIfNeeded()
-    }
-
     /// The first Suwayomi connection with a server configured.
     static func firstConnection() async -> String? {
         await SuwayomiStartup.connectionKeys().sorted().first {
@@ -119,46 +120,111 @@ final class ForYouViewModel: ObservableObject {
         }
     }
 
-    /// First time the tab is shown in the session (the memory cache keeps it for the next times).
-    func loadIfNeeded() async {
-        guard !loaded else { return }
-        await load(force: false)
-    }
-
-    /// `force`: pull to refresh, reads the meta again.
-    func load(force: Bool) async {
-        loaded = true
-        guard let parentKey = await connection() else {
-            state = ForYouState.make(hasConnection: false, result: nil, failed: false, shown: nil)
+    /// The tab was opened, came back, or the app became active (R7, R8): the first time it reads; after that,
+    /// only if more than 60 s have passed since the last read (one query: list, reserve, state and discards).
+    func refreshIfNeeded() async {
+        guard loaded, let lastRead else {
+            await load(force: false)
             return
         }
+        if clock().timeIntervalSince(lastRead) > SuwayomiRecs.refreshInterval {
+            await load(force: true)
+        }
+    }
+
+    func loadIfNeeded() async {
+        await refreshIfNeeded()
+    }
+
+    /// `force`: pull to refresh, reads the metas again.
+    func load(force: Bool) async {
+        guard !reading else { return }
+        reading = true
+        defer { reading = false }
+        loaded = true
+        guard let parentKey = await connection() else {
+            shown = nil
+            state = ForYouState.make(hasConnection: false, result: nil, failed: false, shown: nil)
+            searchingMore = false
+            return
+        }
+        let store = attach(parentKey)
         let key = "\(parentKey)|for-you"
         if !force, let cached: SuwayomiRecs.ForYouResult = await cache.memory(key) {
             shown = cached
-            state = ForYouState.make(hasConnection: true, result: cached, failed: false, shown: nil)
+            lastRead = lastRead ?? clock()
+            render(failed: false)
             return
         }
         if shown == nil {
             shown = await cache.stored(key)
         }
         if case .loaded = state {} else {
-            state = ForYouState.make(hasConnection: true, result: nil, failed: false, shown: shown)
+            render(failed: false)
         }
+        let token = store.beginRead()
         do {
-            let result = try await SuwayomiRecsReader(parentKey: parentKey, transport: transport).forYou()
-            await cache.set(result, for: key)
-            shown = result
-            state = ForYouState.make(hasConnection: true, result: result, failed: false, shown: nil)
+            let read = try await SuwayomiRecsReader(parentKey: parentKey, transport: transport).forYouRead()
+            await cache.set(read.result, for: key)
+            shown = read.result
+            lastRead = clock()
+            render(failed: false)
+            // nil: the discards couldn't be read, the last known ones stay (R10)
+            if let discards = read.discards {
+                await store.apply(serverDiscards: discards, readToken: token)
+            }
         } catch {
             LogManager.logger.warn("Para ti no leído: \(error)")
-            state = ForYouState.make(hasConnection: true, result: nil, failed: true, shown: shown)
+            render(failed: true)
         }
     }
+
+    /// The store of the connection, and a new render each time its discards change.
+    private func attach(_ parentKey: String) -> SuwayomiDiscardStore {
+        let store = storeFor(parentKey)
+        if self.store !== store {
+            self.store = store
+            subscription = store.didChange.sink { [weak self] in self?.render(failed: false) }
+        }
+        return store
+    }
+
+    /// Draws `shown` without what is discarded (R11).
+    private func render(failed: Bool) {
+        guard let shown else {
+            state = ForYouState.make(hasConnection: true, result: nil, failed: failed, shown: nil)
+            searchingMore = false
+            return
+        }
+        let isHidden: (SuwayomiRecs.Entry) -> Bool = { [store] entry in
+            store?.isDiscarded(mangaId: entry.mangaId, title: entry.title, serverSourceId: entry.serverSourceId) ?? false
+        }
+        let visible = SuwayomiRecs.visible(shown, isHidden: isHidden)
+        var seen = Set<Int>()
+        let candidates = (shown.entries + shown.reserve).filter { seen.insert($0.mangaId).inserted }
+        let hidden = candidates.filter(isHidden).count
+        searchingMore = shown.reservePublished && visible.count < SuwayomiRecs.visibleLimit && hidden > 0
+        let result = SuwayomiRecs.ForYouResult(at: shown.at, entries: visible, status: shown.status)
+        if failed, candidates.isEmpty {
+            state = ForYouState.make(hasConnection: true, result: nil, failed: true, shown: nil)
+        } else {
+            state = ForYouState.make(
+                hasConnection: true, result: result, failed: false, shown: nil,
+                allDiscarded: visible.isEmpty && !candidates.isEmpty
+            )
+        }
+    }
+}
+
+extension Notification.Name {
+    /// R8: Explorar shows the «Para ti» tab again (the hosted view isn't re-created, so `.task` doesn't run).
+    static let forYouTabShown = Notification.Name("SuwayomiForYouTabShown")
 }
 
 struct ForYouView: View {
     @StateObject private var viewModel: ForYouViewModel
     @EnvironmentObject private var path: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .top)]
 
@@ -176,7 +242,15 @@ struct ForYouView: View {
             await viewModel.load(force: true)
         }
         .task {
-            await viewModel.loadIfNeeded()
+            await viewModel.refreshIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await viewModel.refreshIfNeeded() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .forYouTabShown)) { _ in
+            Task { await viewModel.refreshIfNeeded() }
         }
     }
 

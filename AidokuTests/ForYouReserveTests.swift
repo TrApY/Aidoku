@@ -169,6 +169,13 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         )
     }
 
+    /// Discards `id` against the fake server, which echoes the key of that manga.
+    private func discard(_ id: Int, in store: SuwayomiDiscardStore) async {
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga \(id)", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer(key: SuwayomiDiscardCodec.key(id))))
+        await store.discard(mangaId: id, title: "Manga \(id)", serverSourceId: RecsFixture.olympus)
+    }
+
     private func shownIds(_ viewModel: ForYouViewModel) -> [Int] {
         if case let .loaded(_, entries) = viewModel.state { return entries.map(\.mangaId) }
         return []
@@ -189,7 +196,7 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         clock.now += 2
         await viewModel.refreshIfNeeded()
         #expect(server.count("SuwaRecsForYou") == 2)
-        #expect(shownIds(viewModel) == [700, 701])
+        #expect(shownIds(viewModel) == [700, 701, 702])
     }
 
     @Test func aFailedReadAfterSixtySecondsKeepsWhatIsShown() async {
@@ -241,9 +248,7 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
         let viewModel = model(store: store, cache: cache)
         await viewModel.refreshIfNeeded()
-        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 291", source: RecsFixture.olympus)))
-        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer()))
-        await store.discard(mangaId: 291, title: "Manga 291", serverSourceId: RecsFixture.olympus)
+        await discard(291, in: store)
         #expect(shownIds(viewModel) == [1645, 500, 501])
         // R11: what is stored is the list as the service wrote it, not the filtered one
         let stored: SuwayomiRecs.ForYouResult? = await cache.memory("\(key)|for-you")
@@ -271,12 +276,10 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         await viewModel.refreshIfNeeded()
         #expect(shownIds(viewModel).count == 20)
         #expect(viewModel.searchingMore == false)
-        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 3", source: RecsFixture.olympus)))
-        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer()))
-        await store.discard(mangaId: 3, title: "Manga 3", serverSourceId: RecsFixture.olympus)
+        await discard(3, in: store)
         #expect(shownIds(viewModel).count == 20) // the reserve came in
         #expect(viewModel.searchingMore == false)
-        await store.discard(mangaId: 4, title: "Manga 4", serverSourceId: RecsFixture.olympus)
+        await discard(4, in: store)
         #expect(shownIds(viewModel).count == 19)
         #expect(viewModel.searchingMore)
     }
@@ -288,9 +291,7 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
         let viewModel = model(store: store)
         await viewModel.refreshIfNeeded()
-        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 1", source: RecsFixture.olympus)))
-        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer()))
-        await store.discard(mangaId: 1, title: "Manga 1", serverSourceId: RecsFixture.olympus)
+        await discard(1, in: store)
         #expect(shownIds(viewModel) == [2, 3])
         #expect(viewModel.searchingMore == false)
     }
@@ -301,9 +302,7 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
         let viewModel = model(store: store)
         await viewModel.refreshIfNeeded()
-        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 1", source: RecsFixture.olympus)))
-        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer()))
-        await store.discard(mangaId: 1, title: "Manga 1", serverSourceId: RecsFixture.olympus)
+        await discard(1, in: store)
         #expect(viewModel.state == .allDiscarded)
         #expect(viewModel.state.messageKey.flatMap { spanishText($0) } == "Has descartado todas las recomendaciones de ahora")
     }

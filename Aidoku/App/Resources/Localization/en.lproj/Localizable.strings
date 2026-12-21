@@ -969,3 +969,4 @@
 "SUWAYOMI_PENDING_CONVERSION_INFO" = "Library manga still saved under the connection instead of their server source (the server didn't answer or doesn't know them). They can still be read; it's retried at every start.";
 "SUWAYOMI_REMOVE_CONNECTION" = "Remove Connection";
 "SUWAYOMI_REMOVE_CONNECTION_CONFIRM" = "All the server sources will be removed too, with their settings and tracking. The library isn't deleted.";
+"FOR_YOU_ALL_DISCARDED" = "You have discarded every recommendation for now";

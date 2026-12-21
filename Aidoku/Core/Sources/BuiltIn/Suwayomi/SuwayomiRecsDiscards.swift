@@ -8,6 +8,7 @@
 //
 
 import AidokuRunner
+import Combine
 import Foundation
 
 /// A discarded manga as the server keeps it.
@@ -361,6 +362,8 @@ final class SuwayomiDiscardStore: ObservableObject {
 
     /// What is shown as discarded: the server's plus the local pending ones, minus the ones being restored.
     @Published private(set) var discards: [Int: SuwayomiDiscard] = [:]
+    /// Sent after `discards` has changed (a `@Published` sink would see the old value).
+    let didChange = PassthroughSubject<Void, Never>()
 
     private let api: SuwayomiRecsDiscards
     private let cacheFile: URL?
@@ -551,6 +554,7 @@ final class SuwayomiDiscardStore: ObservableObject {
         normalizedTitles = Set(visible.values.compactMap { $0.title.map(GlobalSearch.normalizedTitle) }.filter { !$0.isEmpty })
         if visible != discards {
             discards = visible
+            didChange.send()
         }
     }
 

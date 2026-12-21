@@ -842,3 +842,4 @@
 "SUWAYOMI_PENDING_CONVERSION_INFO" = "Mangas de la biblioteca que siguen guardados con la conexión y no con su fuente del servidor (el servidor no respondió o no los conoce). Se siguen pudiendo leer; se reintenta en cada arranque.";
 "SUWAYOMI_REMOVE_CONNECTION" = "Quitar la conexión";
 "SUWAYOMI_REMOVE_CONNECTION_CONFIRM" = "Se quitarán también todas las fuentes del servidor, con sus ajustes y su seguimiento. La biblioteca no se borra.";
+"FOR_YOU_ALL_DISCARDED" = "Has descartado todas las recomendaciones de ahora";

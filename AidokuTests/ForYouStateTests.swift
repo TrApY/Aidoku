@@ -3,7 +3,7 @@
 //  AidokuTests
 //
 //  SUWA-18 A3: Explorar › «Para ti»: the fourth tab, its states and texts, «Actualizado: <at>» and the
-//  reads (once per session, again on pull to refresh) against a fake GraphQL transport.
+//  reads (once per 60 s window, again on pull to refresh; SUWA-45 R7) against a fake GraphQL transport.
 //
 
 import AidokuRunner
@@ -129,7 +129,9 @@ private func spanish(_ key: String) -> String? {
         return []
     }
 
-    @Test func theTabReadsOncePerSessionAndAgainOnPullToRefresh() async {
+    /// SUWA-45 R7: was «once per session»; now the tab reads again after 60 s (ForYouReserveTests), so this one
+    /// only fixes that a visit inside the window doesn't read and that pull to refresh always does.
+    @Test func theTabDoesNotReadAgainInsideTheWindowAndReadsOnPullToRefresh() async {
         defer { RecsFixture.clearServer(key) }
         respond()
         let cache = SuwayomiRecsCache(directory: nil)

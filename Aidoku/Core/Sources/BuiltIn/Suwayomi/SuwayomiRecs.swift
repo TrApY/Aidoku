@@ -96,7 +96,13 @@ enum SuwayomiRecs {
         isHidden: (Entry) -> Bool,
         limit: Int = visibleLimit
     ) -> [Entry] {
-        result.entries
+        var seen = Set<Int>()
+        var shown: [Entry] = []
+        for entry in result.entries + result.reserve where seen.insert(entry.mangaId).inserted && !isHidden(entry) {
+            shown.append(entry)
+            if shown.count == limit { break }
+        }
+        return shown
     }
 
     // MARK: Decoding (D3)
@@ -314,7 +320,9 @@ enum SuwayomiRecs {
 
         struct DataContainer: Decodable, Sendable {
             let recs: MetaConnection?
+            let reserva: MetaConnection?
             let estado: MetaConnection?
+            let descartes: MetaConnection?
         }
     }
 
@@ -382,7 +390,13 @@ struct SuwayomiRecsReader: Sendable {
               recs: metas(condition: {key: "\(SuwayomiRecs.forYouKey)"}) {
                 nodes { key value }
               }
+              reserva: metas(condition: {key: "\(SuwayomiRecs.reserveKey)"}) {
+                nodes { key value }
+              }
               estado: metas(condition: {key: "\(SuwayomiRecs.statusKey)"}) {
+                nodes { key value }
+              }
+              descartes: metas(filter: {key: {startsWith: "\(SuwayomiDiscardCodec.prefix)"}}) {
                 nodes { key value }
               }
             }
@@ -421,19 +435,36 @@ struct SuwayomiRecsReader: Sendable {
         }
     }
 
+    /// Everything «Para ti» needs in one query (R7): list, reserve, state and the discards.
     func forYouRead() async throws -> SuwayomiRecs.ForYouRead {
-        .init(result: try await forYou(), discards: nil)
-    }
-
-    func forYou() async throws -> SuwayomiRecs.ForYouResult {
         try await SuwayomiRecs.withDeadline(deadline) { [self] in
             let baseUrl = try helper.getConfiguredServer()
             let response: SuwayomiRecs.ForYouResponse = try await helper.request(body: ForYouPayload(), timeout: deadline)
             let list = SuwayomiRecs.decode(response.data?.recs?.nodes?.first?.value)
+            let reserve = SuwayomiRecs.decode(response.data?.reserva?.nodes?.first?.value)
+            // R2: a reserve of another night is not this list's
+            let published = list.at != nil && reserve.at == list.at
             let status = SuwayomiRecs.decodeStatus(response.data?.estado?.nodes?.first?.value)
-            let entries = try await resolve(list.items, baseUrl: baseUrl, excluding: nil)
-            return .init(at: list.at, entries: entries, status: status)
+            let reserveItems = published ? reserve.items : []
+            let entries = try await resolve(list.items + reserveItems, baseUrl: baseUrl, excluding: nil)
+            let listIds = Set(list.items.map(\.mangaId))
+            let result = SuwayomiRecs.ForYouResult(
+                at: list.at,
+                entries: entries.filter { listIds.contains($0.mangaId) },
+                status: status,
+                reserve: entries.filter { !listIds.contains($0.mangaId) },
+                reservePublished: published
+            )
+            // a missing answer is not «none» (R10): nil keeps the last known discards
+            let discards = response.data?.descartes?.nodes.map { nodes in
+                nodes.compactMap { node in node.key.flatMap { SuwayomiDiscardCodec.decode(key: $0, value: node.value) } }
+            }
+            return .init(result: result, discards: discards)
         }
+    }
+
+    func forYou() async throws -> SuwayomiRecs.ForYouResult {
+        try await forYouRead().result
     }
 
     func related(mangaId: Int) async throws -> [SuwayomiRecs.Entry] {
