@@ -62,6 +62,24 @@ struct TagSearchRow: Identifiable, Equatable, Sendable {
     var state: TagSearchRowState
 }
 
+/// The tasks of a screen: they are cancelled when the screen is gone (the owner is released), not when it is
+/// only covered by another one (R7).
+private final class TagSearchTasks {
+    private var tasks: [Task<Void, Never>] = []
+
+    func add(_ task: Task<Void, Never>) {
+        tasks.append(task)
+    }
+
+    func cancelAll() {
+        tasks.forEach { $0.cancel() }
+    }
+
+    deinit {
+        tasks.forEach { $0.cancel() }
+    }
+}
+
 @MainActor
 final class TagSearchModel: ObservableObject {
     @Published private(set) var rows: [TagSearchRow] = []
@@ -70,6 +88,15 @@ final class TagSearchModel: ObservableObject {
 
     static let libraryRowId = "library"
 
+    private let tag: String
+    private let originSourceKey: String?
+    private let sourcesLoader: () async -> [TagSearchSource]
+    private let libraryLoader: () async -> [AidokuRunner.Manga]
+    private let apiFor: (String) -> SuwayomiTagSearchApi
+    private let previewCount: Int
+    private let tasks = TagSearchTasks()
+    private var started = false
+
     init(
         tag: String,
         originSourceKey: String?,
@@ -77,13 +104,146 @@ final class TagSearchModel: ObservableObject {
         library: @escaping () async -> [AidokuRunner.Manga],
         api: @escaping (String) -> SuwayomiTagSearchApi,
         previewCount: Int = 12
-    ) {}
+    ) {
+        self.tag = tag
+        self.originSourceKey = originSourceKey
+        self.sourcesLoader = sources
+        self.libraryLoader = library
+        self.apiFor = api
+        self.previewCount = previewCount
+    }
 
     /// Starts the search once (R7): a second call, or coming back from a manga page, does nothing.
-    func start() {}
+    func start() {
+        guard !started else { return }
+        started = true
+        let tag = tag
+        let origin = originSourceKey
+        let loadSources = sourcesLoader
+        let loadLibrary = libraryLoader
+        let apiFor = apiFor
+        let preview = previewCount
+        // nothing in this task holds the model: only `weak self` at each update, so releasing the model cancels it
+        tasks.add(Task { [weak self] in
+            let list = await loadSources()
+            if Task.isCancelled { return }
+            let ordered = Self.order(list, origin: origin)
+            await self?.begin(ordered)
+            let manga = await loadLibrary()
+            if Task.isCancelled { return }
+            await self?.update(Self.libraryRowId, Self.libraryState(tag: tag, manga: manga, preview: preview))
+            // one read of the filters per connection, valid while the screen lives (R4)
+            var filters: [String: Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>] = [:]
+            for source in ordered where filters[source.parentKey] == nil {
+                let api = apiFor(source.parentKey)
+                filters[source.parentKey] = Task { await Result { try await api.loadFilters() } }
+            }
+            await withTaskGroup(of: Void.self) { group in
+                for source in ordered {
+                    guard let read = filters[source.parentKey] else { continue }
+                    let api = apiFor(source.parentKey)
+                    group.addTask { [weak self] in
+                        if let state = await Self.search(tag: tag, source: source, filters: read, api: api, preview: preview) {
+                            await self?.update(source.key, state)
+                        }
+                    }
+                }
+            }
+            for task in filters.values { task.cancel() }
+        })
+    }
 
     /// Cancels what is pending, without painting any failure.
-    func cancel() {}
+    func cancel() {
+        tasks.cancelAll()
+    }
+
+    // MARK: Rows
+
+    /// The library row, then the source the user comes from, then the rest as they come.
+    private nonisolated static func order(_ sources: [TagSearchSource], origin: String?) -> [TagSearchSource] {
+        guard let origin, let index = sources.firstIndex(where: { $0.key == origin }) else { return sources }
+        var all = sources
+        all.insert(all.remove(at: index), at: 0)
+        return all
+    }
+
+    private func begin(_ sources: [TagSearchSource]) {
+        rows = [.init(id: Self.libraryRowId, title: NSLocalizedString("TAG_SEARCH_LIBRARY"), source: nil, state: .loading)]
+            + sources.map { .init(id: $0.key, title: $0.name, source: $0, state: .loading) }
+        refreshNothingFound()
+    }
+
+    private func update(_ id: String, _ state: TagSearchRowState) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[index].state = state
+        refreshNothingFound()
+    }
+
+    private func refreshNothingFound() {
+        let ended = !rows.isEmpty && !rows.contains { $0.state == .loading }
+        nothingFound = ended && !rows.contains { !$0.state.entries.isEmpty }
+    }
+
+    /// «En tu biblioteca»: by canonical genre, from what the app already has (R11).
+    private nonisolated static func libraryState(tag: String, manga: [AidokuRunner.Manga], preview: Int) -> TagSearchRowState {
+        let entries = manga
+            .filter { ($0.tags ?? []).contains { SuwayomiGenres.same($0, tag) } }
+            .map { TagSearchEntry(sourceKey: $0.sourceKey, key: $0.key, title: $0.title, cover: $0.cover, inLibrary: true) }
+        guard !entries.isEmpty else { return .noResults }
+        return .library(Array(entries.prefix(preview)), hasMore: entries.count > preview)
+    }
+
+    /// One server source (D4): its filter, else what the server knows, else the message. nil: cancelled.
+    private nonisolated static func search(
+        tag: String,
+        source: TagSearchSource,
+        filters: Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>,
+        api: SuwayomiTagSearchApi,
+        preview: Int
+    ) async -> TagSearchRowState? {
+        let all: [String: [SuwayomiSourceFilter]]
+        switch await filters.value {
+            case let .success(value): all = value
+            case .failure: return Task.isCancelled ? nil : .failed
+        }
+        do {
+            switch SuwayomiTagPlan.make(tag: tag, filters: all[source.serverSourceId] ?? []) {
+                case let .filter(change):
+                    let page = try await api.fetch(serverSourceId: source.serverSourceId, change: change, page: 1)
+                    return page.entries.isEmpty ? .noResults : .byFilter(page.entries.map(TagSearchEntry.init), hasMore: page.hasNextPage)
+                case let .unmatched(hasGenreFilter):
+                    let known = try await api.known(serverSourceId: source.serverSourceId, tag: tag)
+                    if known.isEmpty { return hasGenreFilter ? .noTag : .unsupported }
+                    return .known(known.prefix(preview).map(TagSearchEntry.init), hasMore: known.count > preview)
+            }
+        } catch {
+            // a cancellation is never «No respondió» (R7)
+            return Task.isCancelled || error is CancellationError ? nil : .failed
+        }
+    }
+}
+
+extension TagSearchEntry {
+    init(_ entry: SuwayomiTagEntry) {
+        self.init(sourceKey: entry.sourceKey, key: "\(entry.mangaId)", title: entry.title, cover: entry.cover, inLibrary: entry.inLibrary)
+    }
+}
+
+extension TagSearchRowState {
+    var entries: [TagSearchEntry] {
+        switch self {
+            case let .library(entries, _), let .byFilter(entries, _), let .known(entries, _): entries
+            default: []
+        }
+    }
+}
+
+extension Result where Failure == Error {
+    /// `Result { try await … }`.
+    init(catching body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
+    }
 }
 
 /// R11: the tag is a button for a manga of a server source, if it isn't empty.
@@ -93,6 +253,146 @@ enum SuwayomiTagButton {
         sourceKey: String,
         child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) }
     ) -> Bool {
-        false
+        !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && child(sourceKey) != nil
+    }
+}
+
+// MARK: View
+
+struct TagSearchView: View {
+    @StateObject private var model: TagSearchModel
+    @EnvironmentObject private var path: NavigationCoordinator
+
+    init(tag: String, originSourceKey: String?) {
+        self._model = StateObject(wrappedValue: TagSearchModel.live(tag: tag, originSourceKey: originSourceKey))
+    }
+
+    init(model: @autoclosure @escaping () -> TagSearchModel) {
+        self._model = StateObject(wrappedValue: model())
+    }
+
+    var body: some View {
+        List {
+            ForEach(model.rows) { row in
+                Section {
+                    rowContent(row)
+                } header: {
+                    header(row)
+                }
+            }
+            if model.nothingFound {
+                Text(NSLocalizedString("TAG_SEARCH_NOTHING"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        // `start` only starts once: covering the screen with a manga page and coming back doesn't restart it (R7)
+        .onAppear { model.start() }
+    }
+
+    private func header(_ row: TagSearchRow) -> some View {
+        HStack {
+            if let source = row.source {
+                SourceIconView(sourceId: source.key, imageUrl: source.imageUrl, iconSize: 29)
+                    .scaleEffect(0.75)
+            } else {
+                Image(systemName: "books.vertical")
+            }
+            Text(row.title)
+            Spacer()
+        }
+        .textCase(nil)
+        .font(.headline)
+        .foregroundStyle(.primary)
+    }
+
+    @ViewBuilder
+    private func rowContent(_ row: TagSearchRow) -> some View {
+        switch row.state {
+            case .loading:
+                ProgressView()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowSeparator(.hidden)
+            case let .library(entries, _), let .byFilter(entries, _):
+                carousel(entries)
+            case let .known(entries, _):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(NSLocalizedString("TAG_SEARCH_KNOWN"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    carousel(entries)
+                }
+                .listRowSeparator(.hidden)
+            case .noResults:
+                GlobalSearchEmptyRow(status: .noResults)
+            case .failed:
+                GlobalSearchEmptyRow(status: .failed)
+            case .unsupported:
+                note("TAG_SEARCH_UNSUPPORTED")
+            case .noTag:
+                note("TAG_SEARCH_NO_TAG")
+        }
+    }
+
+    private func note(_ key: String) -> some View {
+        Text(NSLocalizedString(key))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowSeparator(.hidden)
+    }
+
+    private func carousel(_ entries: [TagSearchEntry]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 12) {
+                ForEach(entries) { entry in
+                    card(entry)
+                }
+            }
+        }
+        .listRowInsets(.init(top: 4, leading: 16, bottom: 12, trailing: 0))
+        .listRowSeparator(.hidden)
+    }
+
+    /// Each manga opens its own page with its own source (the library row mixes sources).
+    private func card(_ entry: TagSearchEntry) -> some View {
+        let source = SourceManager.shared.store.source(for: entry.sourceKey)
+        return Button {
+            path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: entry.inLibrary)
+                    .frame(width: 110)
+                Text(entry.title)
+                    .font(.footnote)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 110, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension TagSearchModel {
+    /// The screen with the real sources, library and server.
+    static func live(tag: String, originSourceKey: String?) -> TagSearchModel {
+        TagSearchModel(
+            tag: tag,
+            originSourceKey: originSourceKey,
+            sources: {
+                SearchSources.serverSources(await SearchSources.load()).compactMap { source in
+                    SuwayomiConnections.shared.child(source.key).map {
+                        TagSearchSource(key: source.key, name: source.name, parentKey: $0.parentKey, serverSourceId: $0.serverSourceId, imageUrl: source.imageUrl)
+                    }
+                }
+            },
+            library: { await DataRepositories.shared.library.entries(category: nil) },
+            api: { SuwayomiTagSearchApi(parentKey: $0) }
+        )
     }
 }

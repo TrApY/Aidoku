@@ -222,6 +222,7 @@ private final class Flag: @unchecked Sendable {
     @Test func theDiscardsOfSuwa45DoNotHideAnythingHere() async throws {
         defer { RecsFixture.clearServer(key) }
         try respondStandard()
+        RecsFixture.setServer(key)
         let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
         server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 1", source: TagFixture.olympus)))
         server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer(key: "suwa.recs.no.v1.1")))

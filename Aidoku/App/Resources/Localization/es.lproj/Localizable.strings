@@ -854,3 +854,8 @@
 "FOR_YOU_DISCARDED_EMPTY" = "No has descartado nada";
 "FOR_YOU_DISCARDED_UNTITLED" = "Manga %d";
 "FOR_YOU_ALLOW_AGAIN" = "Permitir que vuelva a salir";
+"TAG_SEARCH_LIBRARY" = "En tu biblioteca";
+"TAG_SEARCH_KNOWN" = "Solo los que el servidor ya conoce";
+"TAG_SEARCH_UNSUPPORTED" = "Esta fuente no deja buscar por etiqueta";
+"TAG_SEARCH_NO_TAG" = "No tiene esta etiqueta";
+"TAG_SEARCH_NOTHING" = "No hay más mangas con esta etiqueta en tus fuentes";

@@ -981,3 +981,8 @@
 "FOR_YOU_DISCARDED_EMPTY" = "You haven't discarded anything";
 "FOR_YOU_DISCARDED_UNTITLED" = "Manga %d";
 "FOR_YOU_ALLOW_AGAIN" = "Allow it to come back";
+"TAG_SEARCH_LIBRARY" = "In your library";
+"TAG_SEARCH_KNOWN" = "Only the ones the server already knows";
+"TAG_SEARCH_UNSUPPORTED" = "This source can't be searched by tag";
+"TAG_SEARCH_NO_TAG" = "It doesn't have this tag";
+"TAG_SEARCH_NOTHING" = "No more manga with this tag in your sources";

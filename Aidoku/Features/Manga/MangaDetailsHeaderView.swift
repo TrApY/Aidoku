@@ -420,7 +420,16 @@ struct MangaDetailsHeaderView: View {
                 HStack(spacing: 10) {
                     ForEach(manga.tags ?? [], id: \.self) { tag in
                         let label = TagView(text: tag)
-                        if let source, let filter = source.matchingGenreFilter(for: tag) {
+                        if SuwayomiConnections.shared.child(manga.sourceKey) != nil {
+                            // SUWA-46 D1: on a server source every tag is a button (the empty ones aren't drawn)
+                            if SuwayomiTagButton.isButton(tag: tag, sourceKey: manga.sourceKey) {
+                                Button {
+                                    path.push(TagSearchView(tag: tag, originSourceKey: manga.sourceKey), title: tag)
+                                } label: {
+                                    label
+                                }
+                            }
+                        } else if let source, let filter = source.matchingGenreFilter(for: tag) {
                             Button {
                                 let viewController = MangaListViewController(source: source, title: tag)
                                 viewController.getEntries = { page in
