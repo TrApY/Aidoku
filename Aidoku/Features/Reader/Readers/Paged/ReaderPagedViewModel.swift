@@ -20,6 +20,13 @@ class ReaderPagedViewModel {
     var preloadedChapter: AidokuRunner.Chapter?
     var preloadedPages: [Page] = []
 
+    /// How long a chapter that could not be preloaded waits to be asked for again: the readers preload at the end of
+    /// each scroll, also with the server down (SUWA-49 D2). Opening it (`loadPages`) never waits.
+    static let preloadRetryDelay: TimeInterval = 10
+    /// When the preload of each chapter failed, by its key.
+    private var failedPreloads: [String: Date] = [:]
+    var now: () -> Date = { Date() }
+
     init(
         source: AidokuRunner.Source?,
         manga: AidokuRunner.Manga,
@@ -31,16 +38,13 @@ class ReaderPagedViewModel {
     }
 
     func loadPages(chapter: AidokuRunner.Chapter) async {
+         // pendiente[A2#4]
         if preloadedChapter == chapter {
             pages = preloadedPages
             preloadedPages = []
             preloadedChapter = nil
         } else {
-            if !pages.isEmpty {
-                preloadedChapter = chapter
-                preloadedPages = pages
-            }
-            self.chapter = chapter
+            if !pages.isEmpty { preloadedChapter = chapter; preloadedPages = pages }; self.chapter = chapter // pendiente[A2#5]
             pages = await getPages(chapter: chapter)
         }
     }
@@ -49,9 +53,10 @@ class ReaderPagedViewModel {
     func preload(chapter: AidokuRunner.Chapter) async -> [Page] {
         guard preloadedChapter != chapter else { return preloadedPages }
         preloadedChapter = nil
+         // pendiente[A1#6]
         let pages = await getPages(chapter: chapter)
         preloadedPages = pages
-        preloadedChapter = chapter
+        preloadedChapter = chapter // pendiente[A1#7]
         return pages
     }
 

@@ -37,6 +37,15 @@ public class ChapterObject: NSManagedObject {
         }
     }
 
+    /// Whether `load` would change any stored value. Keep in sync with `load`.
+    func needsLoad(
+        from chapter: AidokuRunner.Chapter,
+        mangaId: MangaIdentifier,
+        sourceOrder: Int? = nil
+    ) -> Bool {
+        true // pendiente[A5#2]
+    }
+
     func toChapter() -> Chapter {
         Chapter(
             sourceId: sourceId,

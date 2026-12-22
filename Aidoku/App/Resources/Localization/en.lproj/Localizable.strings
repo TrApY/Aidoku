@@ -1006,3 +1006,4 @@
 "MIGRATION_MISSING_CHAPTER_%@" = "Chapter %@, the one you are at, isn't there.";
 "MIGRATION_MISSING_VOLUME_%@" = "Volume %@, the one you are at, isn't there.";
 "MIGRATION_NO_MATCH" = "The chapters there don't match the ones you read.";
+"BACKUP_SAVE_ERROR" = "Unable to Save Backup";

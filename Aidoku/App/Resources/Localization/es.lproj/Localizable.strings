@@ -879,3 +879,4 @@
 "MIGRATION_MISSING_CHAPTER_%@" = "Allí no está el capítulo %@, por el que vas.";
 "MIGRATION_MISSING_VOLUME_%@" = "Allí no está el volumen %@, por el que vas.";
 "MIGRATION_NO_MATCH" = "Los capítulos de allí no casan con los que has leído.";
+"BACKUP_SAVE_ERROR" = "No se ha podido guardar la copia";

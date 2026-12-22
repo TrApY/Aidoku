@@ -285,12 +285,19 @@ extension BackupsView {
 
     func renameBackup(url: URL, name: String) {
         Task {
-            // renaming requires re-encoding the backup, so it can fail even though the info loaded fine
-            let renamed = await BackupManager.shared.renameBackup(url: url, name: name)
-            if !renamed {
+            do {
+                // renaming requires re-encoding the backup, so it can fail even though the info loaded fine
+                let renamed = try await BackupManager.shared.renameBackup(url: url, name: name)
+                if !renamed {
+                    UIApplication.shared.appDelegate?.presentAlert(
+                        title: NSLocalizedString("CORRUPTED_BACKUP"),
+                        message: NSLocalizedString("CORRUPTED_BACKUP_TEXT")
+                    )
+                }
+            } catch {
                 UIApplication.shared.appDelegate?.presentAlert(
-                    title: NSLocalizedString("CORRUPTED_BACKUP"),
-                    message: NSLocalizedString("CORRUPTED_BACKUP_TEXT")
+                    title: NSLocalizedString("BACKUP_SAVE_ERROR"),
+                    message: error.localizedDescription
                 )
             }
         }

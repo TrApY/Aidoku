@@ -180,6 +180,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private(set) var isAutoScrolling = false {
         didSet {
             guard isAutoScrolling != oldValue else { return }
+             // pendiente[A4#8]
             onAutoScrollStateChange?(isAutoScrolling)
         }
     }

@@ -158,12 +158,13 @@ actor SuwayomiStartup {
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let url = BackupManager.directory.appendingPathComponent("aidoku_\(formatter.string(from: Date()))_antes-SUWA-12.aib")
         BackupManager.directory.createDirectory()
-        await BackupManager.shared.save(backup: backup, url: url)
-        let saved = FileManager.default.fileExists(atPath: url.path)
-        if saved {
-            NotificationCenter.default.post(name: .updateBackupList, object: nil)
+        do {
+            try await BackupManager.shared.save(backup: backup, url: url)
+            return FileManager.default.fileExists(atPath: url.path) // pendiente[A3#11]
+        } catch {
+            LogManager.logger.error("Suwayomi: could not save the backup before the conversion: \(error)")
+            return false
         }
-        return saved
     }
 }
 
