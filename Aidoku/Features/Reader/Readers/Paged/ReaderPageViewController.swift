@@ -51,6 +51,10 @@ class ReaderPageViewController: BaseObservingViewController {
         set { infoView?.nextChapter = newValue }
     }
 
+    func chapterCatalogLoaded() {
+        infoView?.updateLabelText()
+    }
+
     var page: Page?
     private var pageSet = false
     private var didLoadPageSuccessfully = false
@@ -88,6 +92,7 @@ class ReaderPageViewController: BaseObservingViewController {
         switch type {
             case .info(let infoPageType):
                 infoView = ReaderInfoPageView(type: infoPageType == .previous ? .previous : .next)
+                infoView?.noticeBetween = { [weak delegate] in delegate?.chapterNotice(from: $0, to: $1) }
             case .page:
                 guard let temporaryPageStore else {
                     fatalError("ReaderPageViewController with type page requires a temporary page store")

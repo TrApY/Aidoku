@@ -21,10 +21,16 @@ protocol ReaderReaderDelegate: UIViewController {
     func sliderMoved(value: CGFloat)
     func sliderStopped(value: CGFloat)
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int)
+    /// The numbers of the series are known now: the transitions already made look again (SUWA-51 D27).
+    func chapterCatalogLoaded()
 }
 
 extension ReaderReaderDelegate {
     func toggleOffset() {
+        // do nothing by default
+    }
+
+    func chapterCatalogLoaded() {
         // do nothing by default
     }
 }

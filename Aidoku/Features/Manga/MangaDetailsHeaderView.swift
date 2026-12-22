@@ -37,6 +37,8 @@ struct MangaDetailsHeaderView: View {
     @Binding var chapterTitleDisplayMode: ChapterTitleDisplayMode
 
     var hasOtherDownloads: Bool
+    /// How many chapters the series lacks (SUWA-51 D24).
+    var missingChapters: Int
     var transitionNamespace: Namespace.ID
     var onTitlePressed: (() -> Void)?
     var onTrackerButtonPressed: (() -> Void)?
@@ -77,6 +79,7 @@ struct MangaDetailsHeaderView: View {
         descriptionExpanded: Binding<Bool>,
         chapterTitleDisplayMode: Binding<ChapterTitleDisplayMode>,
         hasOtherDownloads: Bool,
+        missingChapters: Int = 0,
         transitionNamespace: Namespace.ID,
         onTitlePressed: (() -> Void)? = nil,
         onTrackerButtonPressed: (() -> Void)? = nil,
@@ -102,6 +105,7 @@ struct MangaDetailsHeaderView: View {
         self._descriptionExpanded = descriptionExpanded
         self._chapterTitleDisplayMode = chapterTitleDisplayMode
         self.hasOtherDownloads = hasOtherDownloads
+        self.missingChapters = missingChapters
         self.transitionNamespace = transitionNamespace
         self.onTitlePressed = onTitlePressed
         self.onTrackerButtonPressed = onTrackerButtonPressed
@@ -244,6 +248,7 @@ struct MangaDetailsHeaderView: View {
                 ChapterListHeaderView(
                     allChapters: manga.chapters,
                     filteredChapters: manga.chapters != nil ? chapters : (initialDataLoaded ? [] : nil),
+                    missingCount: missingChapters,
                     sortOption: $chapterSortOption,
                     sortAscending: $chapterSortAscending,
                     filters: $filters,

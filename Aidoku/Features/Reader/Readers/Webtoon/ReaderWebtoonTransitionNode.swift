@@ -36,6 +36,11 @@ class ReaderWebtoonTransitionNode: BaseObservingCellNode {
         }
     }
 
+    /// Its size does not change (SUWA-51 D26).
+    func setGap(_ gap: ChapterGaps.Gap?) {
+        transitionNode.setGap(gap)
+    }
+
     /// Width fraction for the current orientation, or nil without pillarbox.
     func pillarboxPercent() -> CGFloat? {
         PillarboxSettings.widthFraction(

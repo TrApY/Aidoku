@@ -27,6 +27,8 @@ class ReaderViewController: BaseObservingViewController {
     private let temporaryPageStore = ReaderTemporaryPageStore()
 
     private var chapterList: [AidokuRunner.Chapter]
+    /// The numbers of the whole series: `chapterList` comes already filtered (SUWA-51 D27).
+    private(set) var catalog: ChapterGaps.Catalog?
     private var chaptersToMark: [AidokuRunner.Chapter] = []
     /// How the reader saw the end of the chapter, for the completion journal (SUWA-12 F).
     private var completionTrigger = "lector"
@@ -225,11 +227,13 @@ class ReaderViewController: BaseObservingViewController {
         source: AidokuRunner.Source?,
         manga: AidokuRunner.Manga,
         chapter: AidokuRunner.Chapter,
-        startPage: Int? = nil
+        startPage: Int? = nil,
+        catalog: ChapterGaps.Catalog? = nil
     ) {
         self.source = source
         self.manga = manga
         self.chapter = chapter
+        self.catalog = catalog
         self.chapterList = manga.chapters ?? []
         self.chaptersToMark = [chapter]
         self.defaultReadingMode = switch manga.viewer {
@@ -369,6 +373,9 @@ class ReaderViewController: BaseObservingViewController {
 
         // load chapter list
         loadCurrentChapter()
+        if catalog == nil {
+            Task { await loadCatalog() }
+        }
     }
 
     override func constrain() {
@@ -735,6 +742,16 @@ extension ReaderViewController {
             needsChapters: true
         )
         chapterList = updatedManga?.chapters ?? []
+    }
+
+    /// From what is stored (opened from the history or the library): the chapters of the series and the downloaded
+    /// ones its source no longer has. A series that is not stored has no notices.
+    private func loadCatalog() async {
+        let stored = await DataRepositories.shared.chapters.chapters(of: manga.identifier)
+        guard !stored.isEmpty else { return }
+        let downloaded = await DownloadManager.shared.getDownloadedChapters(for: manga.identifier).map { $0.toChapter() }
+        catalog = .init((stored + downloaded).map(\.chapterNumber))
+        reader?.chapterCatalogLoaded()
     }
 
     /// Where the chapter starts, as the reader will report it: the stored page (the first one without
@@ -1301,6 +1318,12 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             index -= 1
         }
         return nil
+    }
+
+    func chapterNotice(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter) -> ChapterGaps.Notice? {
+        ChapterGaps.notice(
+            from: from.chapterNumber, to: to.chapterNumber, catalog: catalog, listed: chapterList.map(\.chapterNumber)
+        )
     }
 
     func getPreviousChapter() -> AidokuRunner.Chapter? {

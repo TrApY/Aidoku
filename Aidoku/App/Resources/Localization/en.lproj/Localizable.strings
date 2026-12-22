@@ -1007,3 +1007,9 @@
 "MIGRATION_MISSING_VOLUME_%@" = "Volume %@, the one you are at, isn't there.";
 "MIGRATION_NO_MATCH" = "The chapters there don't match the ones you read.";
 "BACKUP_SAVE_ERROR" = "Unable to Save Backup";
+"CHAPTER_MISSING_%i" = "Chapter %i is missing";
+"CHAPTERS_MISSING_%i_FROM_%i_TO_%i" = "%1$i chapters are missing: %2$i to %3$i";
+"CHAPTERS_MISSING_%i_%@" = "%1$i chapters are missing: %2$@";
+"MISSING_ONE" = "1 missing";
+"MISSING_%i" = "%i missing";
+"SKIPPING_1_CHAPTER" = "Skipping 1 chapter, either the source is missing it or it has been filtered out";

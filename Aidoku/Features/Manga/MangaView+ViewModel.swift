@@ -16,9 +16,19 @@ extension MangaView {
         /// The installed sources are loaded: a missing source is really missing (no notice flicker before).
         @Published var sourcesLoaded: Bool
 
-        @Published var manga: AidokuRunner.Manga
-        @Published var chapters: [AidokuRunner.Chapter] = []
-        @Published var otherDownloadedChapters: [AidokuRunner.Chapter] = []
+        @Published var manga: AidokuRunner.Manga {
+            didSet { updateCatalog() }
+        }
+        @Published var chapters: [AidokuRunner.Chapter] = [] {
+            didSet { updateRows() }
+        }
+        @Published var otherDownloadedChapters: [AidokuRunner.Chapter] = [] {
+            didSet { updateCatalog() }
+        }
+        /// The numbers of the whole series, with no filter (SUWA-51 D22).
+        @Published private(set) var catalog = ChapterGaps.Catalog([])
+        /// `chapters` with the rows of what lacks between them (SUWA-51 D25).
+        @Published private(set) var rows: [ChapterListRow] = []
 
         @Published var readingHistory: [String: (page: Int, date: Int)] = [:]
         /// The completed chapters being read again: [chapter key: page] (SUWA-17 D2).
@@ -97,6 +107,24 @@ extension MangaView {
                 }
             }
         }
+    }
+}
+
+// MARK: Missing chapters (SUWA-51)
+extension MangaView.ViewModel {
+    private func updateCatalog() {
+        let catalog = ChapterGaps.Catalog(((manga.chapters ?? []) + otherDownloadedChapters).map(\.chapterNumber))
+        guard catalog != self.catalog else { return }
+        self.catalog = catalog
+        updateRows()
+    }
+
+    private func updateRows() {
+        rows = ChapterListRow.rows(
+            chapters,
+            catalog: catalog,
+            showsGaps: ChapterListRow.showsGaps(sort: chapterSortOption, filters: chapterFilters)
+        )
     }
 }
 

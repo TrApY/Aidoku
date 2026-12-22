@@ -880,3 +880,9 @@
 "MIGRATION_MISSING_VOLUME_%@" = "Allí no está el volumen %@, por el que vas.";
 "MIGRATION_NO_MATCH" = "Los capítulos de allí no casan con los que has leído.";
 "BACKUP_SAVE_ERROR" = "No se ha podido guardar la copia";
+"CHAPTER_MISSING_%i" = "Falta el capítulo %i";
+"CHAPTERS_MISSING_%i_FROM_%i_TO_%i" = "Faltan %1$i capítulos: del %2$i al %3$i";
+"CHAPTERS_MISSING_%i_%@" = "Faltan %1$i capítulos: %2$@";
+"MISSING_ONE" = "Falta 1";
+"MISSING_%i" = "Faltan %i";
+"SKIPPING_1_CHAPTER" = "Se omite 1 capítulo, ya sea que falte en la fuente o se haya filtrado";

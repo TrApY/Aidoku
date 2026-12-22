@@ -903,6 +903,10 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
         move(toPage: displayPage, animated: false)
     }
 
+    func chapterCatalogLoaded() {
+        pageViewControllers.forEach { $0.chapterCatalogLoaded() }
+    }
+
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
         let isChapterChange = self.chapter?.id != chapter.id
         if isChapterChange {

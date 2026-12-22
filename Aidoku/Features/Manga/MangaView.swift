@@ -81,9 +81,15 @@ struct MangaView: View {
                 if let error = viewModel.error {
                     errorNotice(error)
                 } else {
-                    ForEach(viewModel.chapters.indices, id: \.self) { index in
-                        let chapter = viewModel.chapters[index]
-                        viewForChapter(chapter, index: index)
+                    ForEach(viewModel.rows) { row in
+                        switch row.content {
+                            case let .chapter(chapter, index):
+                                viewForChapter(chapter, index: index)
+                            case let .gap(gap):
+                                ChapterGapRow(gap: gap)
+                                    .listRowInsets(.zero)
+                                    .selectionDisabled()
+                        }
                     }
 
                     // hide the separator if there are no chapters, or all the chapters are filtered and the other section is shown
@@ -269,7 +275,8 @@ struct MangaView: View {
                         }
                         return mangaWithFilteredChapters
                     }(),
-                    chapter: chapter
+                    chapter: chapter,
+                    catalog: viewModel.catalog
                 )
                 .ignoresSafeArea()
                 .navigationTransitionZoom(sourceID: chapter, in: transitionNamespace)
@@ -308,6 +315,7 @@ extension MangaView {
                 descriptionExpanded: $descriptionExpanded,
                 chapterTitleDisplayMode: $viewModel.chapterTitleDisplayMode,
                 hasOtherDownloads: !viewModel.otherDownloadedChapters.isEmpty,
+                missingChapters: viewModel.catalog.missingCount,
                 transitionNamespace: transitionNamespace,
                 onTitlePressed: {
                     guard let tabBarController = path.rootViewController?.tabBarController as? TabBarController else {

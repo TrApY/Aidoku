@@ -16,6 +16,8 @@ struct Transition {
     var type: TransitionType
     var from: AidokuRunner.Chapter
     var to: AidokuRunner.Chapter?
+    /// What lacks between the two (SUWA-51 D26).
+    var gap: ChapterGaps.Gap?
 }
 
 class ReaderTransitionNode: ASDisplayNode {
@@ -25,6 +27,30 @@ class ReaderTransitionNode: ASDisplayNode {
     private static let defaultFontSize: CGFloat = 16
     private lazy var fontSize = Self.defaultFontSize
     private var lastWidth: CGFloat = 0
+
+    /// What lacks between the two chapters. The space of a transition never changes: the notice is the first of its
+    /// forms that fits in it (SUWA-51 D26).
+    enum NoticeForm: CaseIterable {
+        /// The whole sentence.
+        case full
+        /// «Faltan 7», with the titles in one line.
+        case short
+        /// The icon and the number.
+        case count
+    }
+
+    private let gapTextNodes: [NoticeForm: ASTextNode] = Dictionary(
+        uniqueKeysWithValues: NoticeForm.allCases.map { ($0, ASTextNode()) }
+    )
+    private let gapIconNode = {
+        let node = ASImageNode()
+        node.image = UIImage(systemName: "exclamationmark.triangle.fill")?
+            .withTintColor(.systemYellow, renderingMode: .alwaysOriginal)
+        node.contentMode = .scaleAspectFit
+        return node
+    }()
+    /// The titles in one line.
+    private let shortTitleNodes = [ASTextNode(), ASTextNode()]
 
     lazy var topChapterTextNode: ASTextNode = {
         let node = ASTextNode()
@@ -113,6 +139,16 @@ class ReaderTransitionNode: ASDisplayNode {
         super.init()
         automaticallyManagesSubnodes = true
         backgroundColor = .systemBackground
+        shortTitleNodes.forEach {
+            $0.maximumNumberOfLines = 1
+            $0.truncationMode = .byTruncatingTail
+        }
+        setGap(transition.gap)
+    }
+
+    func setGap(_ gap: ChapterGaps.Gap?) {
+        guard transition.to != nil else { return }
+        if true { return } // pendiente[P11#2]
     }
 
     override func layout() {
@@ -135,6 +171,7 @@ class ReaderTransitionNode: ASDisplayNode {
             fixText(node: bottomChapterTextNode)
             fixText(node: bottomChapterTitleTextNode)
             fixText(node: noChapterTextNode)
+            (gapTextNodes.values + shortTitleNodes).forEach(fixText)
         }
     }
 
@@ -147,8 +184,21 @@ class ReaderTransitionNode: ASDisplayNode {
                 child: noChapterTextNode
             )
         } else {
+            let insets = UIEdgeInsets(top: fontSize, left: fontSize * 2, bottom: fontSize, right: fontSize * 2)
+            let space = CGSize(
+                width: constrainedSize.max.width - insets.left - insets.right,
+                height: constrainedSize.max.height - insets.top - insets.bottom
+            )
+            if let content = contentWithNotice(in: space) {
+                return ASInsetLayoutSpec(
+                    insets: insets,
+                    child: ASCenterLayoutSpec(
+                        horizontalPosition: .center, verticalPosition: .center, sizingOption: .minimumWidth, child: content
+                    )
+                )
+            }
             return ASInsetLayoutSpec(
-                insets: UIEdgeInsets(top: fontSize, left: fontSize * 2, bottom: fontSize, right: fontSize * 2),
+                insets: insets,
                 child: ASCenterLayoutSpec(
                     horizontalPosition: .center,
                     verticalPosition: .center,
@@ -184,5 +234,50 @@ class ReaderTransitionNode: ASDisplayNode {
                 )
             )
         }
+    }
+
+    // MARK: The notice
+
+    /// The two chapters with the notice between them, in the first form that fits. nil: none does, or nothing lacks.
+    private func contentWithNotice(in space: CGSize) -> ASLayoutSpec? {
+        guard space.width > 0, space.height > 0 else { return nil }
+        for form in NoticeForm.allCases {
+            // (a text node without text gives an empty one, not nil)
+            guard let textNode = gapTextNodes[form], let text = textNode.attributedText, text.length > 0 else { return nil }
+            let iconSize = fontSize * 1.2
+            let spacing = fontSize / 2
+            guard Self.widestWord(of: text) <= space.width - iconSize - spacing else { continue }
+
+            gapIconNode.style.preferredSize = CGSize(width: iconSize, height: iconSize)
+            textNode.style.flexShrink = 1
+            let notice = ASStackLayoutSpec(
+                direction: .horizontal, spacing: spacing, justifyContent: .start, alignItems: .center, children: [gapIconNode, textNode]
+            )
+            let titles = form == .full ? [topChapterTitleTextNode, bottomChapterTitleTextNode] : shortTitleNodes
+            func chapter(_ label: ASTextNode, _ title: ASTextNode) -> ASLayoutSpec {
+                ASStackLayoutSpec(direction: .vertical, spacing: 2, justifyContent: .center, alignItems: .start, children: [label, title])
+            }
+            let content = ASStackLayoutSpec(
+                direction: .vertical,
+                spacing: fontSize * 7/8,
+                justifyContent: .center,
+                alignItems: .start,
+                children: [chapter(topChapterTextNode, titles[0]), notice, chapter(bottomChapterTextNode, titles[1])]
+            )
+            let size = content.layoutThatFits(
+                ASSizeRange(min: .zero, max: CGSize(width: space.width, height: .greatestFiniteMagnitude))
+            ).size
+            if size.height <= space.height, size.width <= space.width {
+                return content
+            }
+        }
+        return nil
+    }
+
+    /// A text narrower than this breaks a word.
+    private static func widestWord(of text: NSAttributedString) -> CGFloat {
+        guard text.length > 0 else { return 0 }
+        let attributes = text.attributes(at: 0, effectiveRange: nil)
+        return text.string.split(separator: " ").map { (String($0) as NSString).size(withAttributes: attributes).width.rounded(.up) }.max() ?? 0
     }
 }
