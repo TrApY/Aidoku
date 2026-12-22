@@ -408,13 +408,43 @@ extension NewChaptersCheck {
 
     /// Asks the system for the next check, only with the notifications on.
     nonisolated func schedule() {
-         // pendiente[P8#7]
+        if environment.notifications.isEnabled() {
+            environment.scheduler.submit(environment.now().addingTimeInterval(Self.interval))
+        } else {
+            environment.scheduler.cancel()
+        }
     }
 
     /// Runs a background task: at most `taskLimit`, and completed once, whatever comes first.
     @discardableResult
     nonisolated func handle<T: NewChaptersBackgroundTask>(_ task: T) -> Task<Void, Never> {
-        return Task { _ = await self.run(.background) } // pendiente[P8#8]
+        let completion = BackgroundTaskCompletion { [weak task] success in
+            if success {
+                task?.expirationHandler = nil
+            }
+            task?.setTaskCompleted(success: success)
+        }
+        schedule()
+        let work = Task {
+            _ = await self.run(.background)
+        }
+        let limit = Task {
+            await environment.sleep(Self.taskLimit)
+            guard !Task.isCancelled else { return }
+            work.cancel()
+            completion.complete(success: false)
+        }
+        task.expirationHandler = {
+            work.cancel()
+            limit.cancel()
+            completion.complete(success: false)
+        }
+        return Task {
+            await work.value
+            limit.cancel()
+            completion.complete(success: !work.isCancelled)
+            withExtendedLifetime(task) {}
+        }
     }
 }
 
