@@ -44,7 +44,6 @@ class ReaderPagedViewModel {
     /// false if another chapter was opened in the meantime: `pages` are not the ones of `chapter`.
     @discardableResult
     func loadPages(chapter: AidokuRunner.Chapter) async -> Bool {
-        let pagesChapter = self.chapter // pendiente[C#1]
         self.chapter = chapter
         if preloadedChapter == chapter {
             pages = preloadedPages
@@ -57,7 +56,7 @@ class ReaderPagedViewModel {
                 preloadedPages = pages
             }
             let loaded = await getPages(chapter: chapter)
-             // pendiente[C#2]
+            guard self.chapter == chapter else { return false }
             pages = loaded
         }
         return true
@@ -68,7 +67,6 @@ class ReaderPagedViewModel {
     func preload(chapter: AidokuRunner.Chapter, onPurpose: Bool = false) async -> [Page] {
         guard preloadedChapter != chapter else { return preloadedPages }
         preloadedChapter = nil
-        let onPurpose = false // pendiente[C#3]
         if !onPurpose, let failedAt = failedPreloads[chapter.key], (0..<Self.preloadRetryDelay).contains(now().timeIntervalSince(failedAt)) {
             // some readers use these pages without looking at whose they are
             preloadedPages = []
