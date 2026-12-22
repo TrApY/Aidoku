@@ -114,13 +114,13 @@ extension MangaView {
 extension MangaView.ViewModel {
     /// For the reader: nil if the list of the source is not known, and then it looks at what is stored.
     var readerCatalog: ChapterGaps.Catalog? {
-        catalog // pendiente[D#1]
+        manga.chapters?.isEmpty == false ? catalog : nil
     }
 
     private func updateCatalog() {
         // without the list of the source, the downloaded ones alone don't say what lacks
         let chapters = manga.chapters ?? []
-        let numbers = (chapters + otherDownloadedChapters).map(\.chapterNumber) // pendiente[D#2]
+        let numbers = chapters.isEmpty ? [] : (chapters + otherDownloadedChapters).map(\.chapterNumber)
         let catalog = ChapterGaps.Catalog(numbers)
         guard catalog != self.catalog else { return }
         self.catalog = catalog
