@@ -436,6 +436,7 @@ actor NewChaptersCheck {
     /// Forgotten only once it was asked for: cut before, or with a network that doesn't let it be queued, the next run
     /// does it. One out of the library is just forgotten.
     private func downloadAhead(_ id: Int, _ entries: [LibraryRefreshEntry], connection: String) async {
+        guard entries.isEmpty || environment.canDownload() else { return }
         for entry in entries {
             guard !Task.isCancelled else { return }
             await environment.ensureAhead(entry.toManga().toNew())
