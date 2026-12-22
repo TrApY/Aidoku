@@ -97,6 +97,24 @@ struct ChapterListRowTests {
         #expect(model.catalog.missingCount == 1)
     }
 
+    /// SUWA-51 R1, C7: out of the library, with chapters 1 and 5 downloaded and a source that doesn't answer.
+    @Test func withoutTheListOfTheSourceNothingLacks() async {
+        let failing = MigrationTestRunner.source("s51.ficha") { _ in throw URLError(.cannotConnectToHost) }
+        let model = MangaView.ViewModel(source: failing, manga: manga())
+        let downloaded: [AidokuRunner.Chapter] = [.init(key: "d5", chapterNumber: 5), .init(key: "d1", chapterNumber: 1)]
+        model.otherDownloadedChapters = downloaded
+        #expect(model.catalog.missingCount == 0) // still loading
+        await model.fetchData()
+        #expect(model.error != nil)
+        model.otherDownloadedChapters = downloaded
+        #expect(model.catalog.missingCount == 0)
+        #expect(model.readerCatalog == nil)
+        // with it, the two count
+        model.manga.chapters = [.init(key: "c6", chapterNumber: 6)]
+        #expect(model.catalog.missingCount == 3)
+        #expect(model.readerCatalog == model.catalog)
+    }
+
     /// The page itself: a row more between the two, that is not selected.
     @Test func theRowOnThePage() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

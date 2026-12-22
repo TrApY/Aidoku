@@ -276,7 +276,7 @@ struct MangaView: View {
                         return mangaWithFilteredChapters
                     }(),
                     chapter: chapter,
-                    catalog: viewModel.catalog
+                    catalog: viewModel.readerCatalog
                 )
                 .ignoresSafeArea()
                 .navigationTransitionZoom(sourceID: chapter, in: transitionNamespace)
