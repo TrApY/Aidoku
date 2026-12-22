@@ -147,12 +147,17 @@ class ReaderTextViewController: BaseViewController {
         viewModel.manga.identifier
     }
 
+    private var chapterNotice: (AidokuRunner.Chapter, AidokuRunner.Chapter) -> ChapterGaps.Notice? {
+        { [weak self] in self?.delegate?.chapterNotice(from: $0, to: $1) }
+    }
+
     /// Create a full-screen-height transition view to be placed between sections.
     private func createInlineTransitionView(
         finishedChapter: AidokuRunner.Chapter,
         nextChapter: AidokuRunner.Chapter?
     ) -> ReaderInfoPageView {
         let tv = ReaderInfoPageView(type: .next)
+        tv.noticeBetween = chapterNotice
         tv.applyTextTheme()
         tv.translatesAutoresizingMaskIntoConstraints = false
         tv.currentChapter = finishedChapter
@@ -197,6 +202,7 @@ class ReaderTextViewController: BaseViewController {
 
         // Boundary transition views (direct scroll view children)
         let prevView = ReaderInfoPageView(type: .previous)
+        prevView.noticeBetween = chapterNotice
         prevView.applyTextTheme()
         prevView.translatesAutoresizingMaskIntoConstraints = false
         prevView.isHidden = true
@@ -204,6 +210,7 @@ class ReaderTextViewController: BaseViewController {
         previousTransitionView = prevView
 
         let nextView = ReaderInfoPageView(type: .next)
+        nextView.noticeBetween = chapterNotice
         nextView.applyTextTheme()
         nextView.translatesAutoresizingMaskIntoConstraints = false
         nextView.isHidden = true
@@ -441,7 +448,7 @@ extension ReaderTextViewController {
         enteredFromBelow = false
         self.chapter = chapter
 
-        await viewModel.loadPages(chapter: chapter)
+        guard await viewModel.loadPages(chapter: chapter) else { return }
         delegate?.setPages(viewModel.pages)
 
         await MainActor.run {
@@ -709,6 +716,12 @@ extension ReaderTextViewController {
 
 // MARK: - Reader Delegate
 extension ReaderTextViewController: ReaderReaderDelegate {
+    func chapterCatalogLoaded() {
+        previousTransitionView?.updateLabelText()
+        nextTransitionView?.updateLabelText()
+        sections.forEach { $0.transitionView?.updateLabelText() }
+    }
+
     func moveLeft() {
         let animated = UserDefaults.standard.bool(forKey: "Reader.animatePageTransitions")
         let prevHeight = showsPreviousTransition ? transitionPageHeight : 0

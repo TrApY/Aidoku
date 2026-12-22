@@ -10,6 +10,8 @@ import AidokuRunner
 
 struct ChapterListHeaderView: View {
     private let chapterCount: Int?
+    /// Of the whole series: no filter changes it (SUWA-51 D24).
+    private let missingCount: Int
 
     @Binding var sortOption: ChapterSortOption
     @Binding var sortAscending: Bool
@@ -34,6 +36,7 @@ struct ChapterListHeaderView: View {
     init(
         allChapters: [AidokuRunner.Chapter]? = nil,
         filteredChapters: [AidokuRunner.Chapter]? = nil,
+        missingCount: Int = 0,
         sortOption: Binding<ChapterSortOption>,
         sortAscending: Binding<Bool>,
         filters: Binding<[ChapterFilterOption]>,
@@ -45,6 +48,7 @@ struct ChapterListHeaderView: View {
     ) {
         self.downloadAheadAvailable = downloadAheadAvailable
         self.chapterCount = filteredChapters?.count
+        self.missingCount = missingCount
         self._sortOption = sortOption
         self._sortAscending = sortAscending
         self._filters = filters
@@ -77,19 +81,8 @@ struct ChapterListHeaderView: View {
 
     var body: some View {
         HStack {
-            let text = if let chapterCount {
-                if chapterCount == 0 {
-                    NSLocalizedString("NO_CHAPTERS")
-                } else if chapterCount == 1 {
-                    NSLocalizedString("1_CHAPTER").lowercased()
-                } else {
-                    String(format: NSLocalizedString("%i_CHAPTERS"), chapterCount).lowercased()
-                }
-            } else {
-                NSLocalizedString("LOADING_ELLIPSIS")
-            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(text)
+                Text(Self.title(chapterCount: chapterCount, missingCount: missingCount))
                     .font(.headline)
                     .transition(.scale) // for some reason this makes it animate correctly
                     .id("chapters")
@@ -110,6 +103,21 @@ struct ChapterListHeaderView: View {
                 menu
             }
         }
+    }
+
+    /// «379 capítulos · faltan 8»
+    static func title(chapterCount: Int?, missingCount: Int) -> String {
+        guard let chapterCount else { return NSLocalizedString("LOADING_ELLIPSIS") }
+        let chapters = if chapterCount == 0 {
+            NSLocalizedString("NO_CHAPTERS")
+        } else if chapterCount == 1 {
+            NSLocalizedString("1_CHAPTER").lowercased()
+        } else {
+            String(format: NSLocalizedString("%i_CHAPTERS"), chapterCount).lowercased()
+        }
+        guard missingCount > 0 else { return chapters }
+        let missing = missingCount == 1 ? NSLocalizedString("MISSING_ONE") : String(format: NSLocalizedString("MISSING_%i"), missingCount)
+        return "\(chapters) · \(missing.lowercased())"
     }
 
     var menu: some View {

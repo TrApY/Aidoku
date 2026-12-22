@@ -260,6 +260,15 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
         }
     }
 
+    func removeEntry(_ id: MangaIdentifier) async -> Bool {
+        await container.performBackgroundTask { context in
+            if let entry = CoreDataManager.shared.getLibraryManga(mangaId: id, context: context) {
+                context.delete(entry)
+            }
+            return context.saveLogging("Failed to take manga out of the library")
+        }
+    }
+
     func remove(_ ids: [MangaIdentifier]) async -> LibraryRemovalResult {
         await container.performBackgroundTask { context in
             var flags: [MangaIdentifier: Int] = [:]
@@ -486,13 +495,22 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                     var mangaObjectToUpdate: MangaObject?
                     let oldCategories = CoreDataManager.shared.getCategories(mangaId: oldManga.identifier, context: context)
 
-                    // new is already in library
-                    if newManga.key != oldManga.key, let storedNewManga = CoreDataManager.shared.getManga(
+                    // the same key in another source is another manga (SUWA-53 M6)
+                    let isAnother = newManga.identifier != oldManga.identifier
+                    // new is already stored: its object is used, there is never another one for the same manga
+                    if isAnother, let storedNewManga = CoreDataManager.shared.getManga(
                         mangaId: newManga.identifier,
                         context: context
                     ) {
                         // update the object in the library with the new details we fetched already
                         mangaObjectToUpdate = storedNewManga
+                        // stored but not in the library: it takes the old one's entry, with its dates (SUWA-53 M8)
+                        let takesTheOldEntry = !CoreDataManager.shared.hasLibraryManga(mangaId: newManga.identifier, context: context)
+                        if takesTheOldEntry,
+                           let libraryObject = CoreDataManager.shared.getLibraryManga(mangaId: oldManga.identifier, context: context) {
+                            libraryObject.manga = storedNewManga
+                            Self.dropWhatWasNotAsked(options, from: libraryObject)
+                        }
                         // remove old entry
                         CoreDataManager.shared.removeManga(
                             mangaId: oldManga.identifier,
@@ -500,7 +518,7 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                         )
                         mangaObjectToUpdate?.load(from: newManga)
                         // it keeps its own categories, plus the old ones if asked
-                        if options.categories {
+                        if options.categories && !takesTheOldEntry {
                             CoreDataManager.shared.addCategoriesToManga(
                                 mangaId: newManga.identifier,
                                 categories: oldCategories,
@@ -517,14 +535,21 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                         mangaObjectToUpdate?.load(from: newManga)
                         // the old library object stays: drop what wasn't asked for
                         if let libraryObject {
-                            if !options.categories {
-                                libraryObject.categories = NSSet()
-                            }
-                            if !options.readChapters {
-                                libraryObject.lastRead = nil
-                            }
+                            Self.dropWhatWasNotAsked(options, from: libraryObject)
                         }
                     }
+                    // the old one was not in the library: after migrating, the new one always is (SUWA-53 M8). By the
+                    // object: a fetch would not find an entry whose manga has just changed its ids
+                    let newObject = mangaObjectToUpdate ?? CoreDataManager.shared.getOrCreateManga(newManga, context: context)
+                    if newObject.libraryObject == nil {
+                        let libraryObject = LibraryMangaObject(context: context)
+                        libraryObject.manga = newObject
+                        libraryObject.lastChapter = newChapters.compactMap(\.dateUploaded).max()
+                    }
+                }
+                // it was added before: if it did not get into the library, nothing else is done
+                if copy, !CoreDataManager.shared.hasLibraryManga(mangaId: newManga.identifier, context: context) {
+                    throw MigrationError.notInLibrary
                 }
 
                 // copy categories
@@ -557,17 +582,7 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
 
                 // read = completed only; unfinished chapters keep their page; dates are kept
                 let historyPlan = MigrationHistory.plan(
-                    old: storedOldHistory.map {
-                        .init(
-                            chapter: $0.chapter?.chapter?.floatValue,
-                            volume: $0.chapter?.volume?.floatValue,
-                            completed: $0.completed,
-                            progress: Int($0.progress),
-                            total: Int($0.total),
-                            dateRead: $0.dateRead,
-                            scrollPosition: $0.scrollPosition?.doubleValue
-                        )
-                    },
+                    old: storedOldHistory.map(MigrationHistory.Entry.init),
                     newChapters: newChapters
                 )
 
@@ -676,6 +691,20 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                 return nil
             }
         }
+    }
+
+    /// The old library entry stays for the new manga, without what wasn't asked for.
+    private static func dropWhatWasNotAsked(_ options: MigrationOptions, from libraryObject: LibraryMangaObject) {
+        if !options.categories {
+            libraryObject.categories = NSSet()
+        }
+        if !options.readChapters {
+            libraryObject.lastRead = nil
+        }
+    }
+
+    private enum MigrationError: Error {
+        case notInLibrary
     }
 
     func identifiersToRemap(sourceKey: String) async -> IdentifiersToRemap {

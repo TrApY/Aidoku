@@ -27,6 +27,7 @@ struct MigrateResultsView: View {
     @State private var migratedManga: [MangaIdentifier: AidokuRunner.Manga?] = [:]
     @State private var newChapters: [MangaIdentifier: [AidokuRunner.Chapter]] = [:]
     @State private var states: [MangaIdentifier: MigrationState] = [:]
+    @StateObject private var runner: MigrationRunner
 
     @EnvironmentObject private var path: NavigationCoordinator
 
@@ -35,11 +36,13 @@ struct MigrateResultsView: View {
     init(
         targetSources: [AidokuRunner.Source],
         selectedSeries: [AidokuRunner.Manga],
-        forceMigrate: Bool = false
+        forceMigrate: Bool = false,
+        runner: MigrationRunner? = nil
     ) {
         self.targetSources = targetSources
         self._selectedSeries = State(initialValue: selectedSeries)
         self.forceMigrate = forceMigrate
+        self._runner = StateObject(wrappedValue: runner ?? MigrationRunner(mode: forceMigrate ? .forced : .several))
     }
 
     var body: some View {
@@ -73,8 +76,26 @@ struct MigrateResultsView: View {
                     .disabled(matchedCount == 0)
                 }
             }
+            ToolbarItem(placement: .cancellationAction) {
+                if MigrationFlow.showsExit(
+                    mode: forceMigrate ? .forced : .several,
+                    isLoading: isLoading,
+                    matchedCount: matchedCount,
+                    hasFailed: runner.hasFailed
+                ) {
+                    Button(NSLocalizedString("MIGRATION_EXIT")) {
+                        path.dismiss()
+                    }
+                }
+            }
         }
         .interactiveDismissDisabled(forceMigrate)
+        .migrationNotice(runner)
+        .onAppear {
+            runner.onClose = { path.dismiss() }
+            // the forced one can stay open: only what is left to migrate stays in the list
+            runner.onMigrated = { $0.forEach { remove(manga: $0) } }
+        }
         .sheet(isPresented: $showingConfirmAlert) {
             // the same choices as for one entry, applied to all
             MigrationOptionsView(count: matchedCount, forced: forceMigrate) { options in
@@ -92,7 +113,7 @@ struct MigrateResultsView: View {
 
 extension MigrateResultsView {
     func remove(manga: AidokuRunner.Manga) {
-        selectedSeries.removeAll { $0.key == manga.key }
+        selectedSeries.removeAll { $0.identifier == manga.identifier }
         let key = manga.identifier
         newChapters.removeValue(forKey: key)
         migratedManga.removeValue(forKey: key)
@@ -187,37 +208,13 @@ extension MigrateResultsView {
     }
 
     func startMigration(options: MigrationOptions) {
-        guard let appDelegate = UIApplication.shared.appDelegate else { return }
-        appDelegate.showLoadingIndicator(style: .progress) {
-            Task {
-                UIApplication.shared.isIdleTimerDisabled = true
-
-                await MangaManager.shared.migrate(
-                    options: options,
-                    fromSeries: selectedSeries,
-                    toSeries: migratedManga,
-                    withChapters: newChapters,
-                    progressReport: { progress in
-                        Task { @MainActor in
-                            if let appDelegate = UIApplication.shared.appDelegate {
-                                appDelegate.indicatorProgress = progress
-                            }
-                        }
-                    }
-                )
-
-                NotificationCenter.default.post(name: .updateLibrary, object: nil)
-                NotificationCenter.default.post(name: .updateHistory, object: nil)
-
-                UIApplication.shared.isIdleTimerDisabled = false
-
-                await appDelegate.hideLoadingIndicator()
-
-                path.dismiss()
-            }
-        }
+        runner.start(.init(
+            options: options,
+            fromSeries: selectedSeries,
+            toSeries: migratedManga,
+            withChapters: newChapters
+        ))
     }
-
 }
 
 extension MigrateResultsView {

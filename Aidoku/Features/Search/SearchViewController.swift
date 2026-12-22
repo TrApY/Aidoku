@@ -256,10 +256,7 @@ class SearchViewController: UIViewController {
     }
 
     private func loadSources() async {
-        let active = BrowseLanguages.active()
-        let inLibrary = await LibrarySourceKeys.load() // searched whatever their language (SUWA-12 D M2)
-        sources = await SourceManager.shared.getLoadedSources(sorted: true, listedOnly: true)
-            .filter { BrowseLanguages.shows(languages: $0.languages, sourceKey: $0.key, active: active, inLibrary: inLibrary) }
+        sources = await SearchSources.load() // SUWA-46 R10: the same function the tag search uses
         hasLoadedSources = true
 
         // ensure filters don't reference removed sources

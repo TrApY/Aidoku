@@ -97,11 +97,36 @@ import Testing
 
     @Test func aMerelyRegisteredValueDoesNotCountAsStored() {
         withDefaults { defaults, domain in
-            defaults.register(defaults: [key: ["hasUnread", "completed", "notStarted"]])
-            LibrarySkipTitlesMigration.migrate(defaults: defaults, domain: domain)
-            #expect(defaults.persistentDomain(forName: domain)?[key] == nil) // nothing written
-            #expect(defaults.bool(forKey: marker))
+            RegisteredSetting.with([key: ["hasUnread", "completed", "notStarted"]]) {
+                #expect(defaults.stringArray(forKey: key) == ["hasUnread", "completed", "notStarted"])
+                LibrarySkipTitlesMigration.migrate(defaults: defaults, domain: domain)
+                #expect(defaults.persistentDomain(forName: domain)?[key] == nil) // nothing written
+                #expect(defaults.bool(forKey: marker))
+            }
         }
+    }
+
+    /// SUWA-34 R3: the whole process sees what is registered. Left there, the library refresh of other tests skipped
+    /// every series with something unread.
+    @Test func theOldValueIsNotLeftRegistered() {
+        aMerelyRegisteredValueDoesNotCountAsStored()
+        #expect(RegisteredSetting.domain[key] as? [String] == ["completed"]) // what the app registers when it starts
+    }
+
+    /// Also if it fails, and without touching what another test registers in the meantime.
+    @Test(arguments: [nil, "antes"]) func whatIsRegisteredForATestIsPutBack(before: String?) {
+        let (mine, other) = ("s34.\(UUID().uuidString)", "s34.\(UUID().uuidString)")
+        defer { for key in [mine, other] { RegisteredSetting.put(nil, for: key) } }
+        if let before { UserDefaults.standard.register(defaults: [mine: before]) }
+        #expect(throws: CancellationError.self) {
+            try RegisteredSetting.with([mine: "durante"]) {
+                #expect(UserDefaults.standard.string(forKey: mine) == "durante")
+                UserDefaults.standard.register(defaults: [other: "otro test"])
+                throw CancellationError()
+            }
+        }
+        #expect(RegisteredSetting.domain[mine] as? String == before)
+        #expect(RegisteredSetting.domain[other] as? String == "otro test")
     }
 
     @Test func aSecondRunChangesNothing() {

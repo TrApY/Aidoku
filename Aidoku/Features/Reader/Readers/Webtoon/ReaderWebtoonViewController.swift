@@ -180,6 +180,8 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private(set) var isAutoScrolling = false {
         didSet {
             guard isAutoScrolling != oldValue else { return }
+            // keep the screen awake while auto scrolling, since the user isn't touching it
+            UIApplication.shared.isIdleTimerDisabled = isAutoScrolling
             onAutoScrollStateChange?(isAutoScrolling)
         }
     }
@@ -1734,6 +1736,26 @@ extension ReaderWebtoonViewController {
 
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
+    /// Only what lacks: what a filter hides is not said here (SUWA-51 D27).
+    private func missingChapters(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter?) -> ChapterGaps.Gap? {
+        guard let to, case let .missing(gap) = delegate?.chapterNotice(from: from, to: to) else { return nil }
+        return gap
+    }
+
+    func chapterCatalogLoaded() {
+        // the ones being made now have looked already
+        collectionNode.onDidFinishProcessingUpdates { [weak self] in
+            guard let self else { return }
+            for section in 0..<collectionNode.numberOfSections {
+                for item in Set([0, collectionNode.numberOfItems(inSection: section) - 1]) where item >= 0 {
+                    guard let node = collectionNode.nodeForItem(at: .init(item: item, section: section)) as? ReaderWebtoonTransitionNode
+                    else { continue }
+                    node.setGap(missingChapters(from: node.transition.from, to: node.transition.to))
+                }
+            }
+        }
+    }
+
     func moveLeft() {
         completionWaitsForGesture = false
         noteScreenReach()
@@ -1862,7 +1884,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
 
         Task {
             await pagesLoadGate?()
-            await viewModel.loadPages(chapter: chapter)
+            guard await viewModel.loadPages(chapter: chapter) else { return }
             delegate?.setPages(viewModel.pages)
             if viewModel.pages.isEmpty {
                 pages = []
@@ -2004,12 +2026,14 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
             let to = page.type == .prevInfoPage
                 ? self.delegate?.getPreviousChapter()
                 : self.delegate?.getNextChapter()
+            let gap = missingChapters(from: chapter, to: to)
             return {
                 ReaderWebtoonTransitionNode(
                     transition: .init(
                         type: page.type == .prevInfoPage ? .prev : .next,
                         from: chapter,
-                        to: to
+                        to: to,
+                        gap: gap
                     ),
                     pillarboxLayoutState: self.pillarboxLayoutState
                 )

@@ -815,6 +815,9 @@ extension BrowseViewController {
         } else {
             emptyStackView.isHidden = true
             showTab(index)
+            if BrowseTab(rawValue: index) == .forYou {
+                NotificationCenter.default.post(name: .forYouTabShown, object: nil) // SUWA-45 R8
+            }
         }
         updateNavbar()
     }

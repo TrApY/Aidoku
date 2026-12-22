@@ -54,6 +54,10 @@ enum SuwayomiConnectionSettings {
             defaults.set(values.username, forKey: "\(key).login.username")
             defaults.set(values.password, forKey: "\(key).login.password")
         }
+        if old.server != server || old.username != values.username {
+            // what was discarded belongs to the other server (SUWA-45 A7)
+            SuwayomiDiscardStore.connectionChanged(key)
+        }
         if old.server != server || old.username != values.username || old.password != values.password {
             for suffix in ["cookie", "token", "refreshToken"] {
                 defaults.removeObject(forKey: "\(key).\(suffix)")
@@ -75,6 +79,8 @@ enum SuwayomiConnectionSettings {
 extension SourceManager {
     /// Removes a Suwayomi connection and all its server sources (settings and track items with them).
     func removeSuwayomiConnection(_ key: String) async {
+        // what was discarded on that server goes with it, and the key can be reused later (B4)
+        SuwayomiDiscardStore.connectionChanged(key)
         let keys = SuwayomiConnectionSettings.keysToRemove(connection: key, configs: await customSourceConfigs())
         for sourceKey in keys {
             await remove(sourceKey: sourceKey, skipUpdateNotification: sourceKey != keys.last)

@@ -33,6 +33,7 @@ extension ReaderPagedTextViewController {
 
             let infoPageType: ReaderInfoPageType = direction == .next ? .next : .previous
             let infoView = ReaderInfoPageView(type: infoPageType)
+            infoView.noticeBetween = { [weak parentReader] in parentReader?.delegate?.chapterNotice(from: $0, to: $1) }
 
             // Set chapter info using the old Chapter model (matching the image reader)
             infoView.currentChapter = currentChapter

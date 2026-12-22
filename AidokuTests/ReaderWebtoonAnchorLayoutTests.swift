@@ -1671,7 +1671,8 @@ extension ImagePipelineSwappingTests {
     /// H3: an auto scroll that was already going when `setChapter` was called (the keyboard shortcut of the next chapter
     /// does not stop it) is still going when the pages of the new chapter come: it takes the screen down j2 (two pages
     /// of 700 pt, more than a screen) to its end and completes it there, as it would have with no wait for the pages.
-    @Test(.timeLimit(.minutes(2))) func anAutoScrollGoingWhenTheNewChapterLoadsCompletesItAtItsEnd() async throws {
+    @Test(.timeLimit(.minutes(2)), .puttingBack("Reader.autoScroll"))
+    func anAutoScrollGoingWhenTheNewChapterLoadsCompletesItAtItsEnd() async throws {
         // the auto scroll button is on (with it off, the reader stops the auto scroll at the next page report)
         UserDefaults.standard.set(true, forKey: "Reader.autoScroll")
         defer { UserDefaults.standard.removeObject(forKey: "Reader.autoScroll") }
@@ -1697,7 +1698,8 @@ extension ImagePipelineSwappingTests {
 
     /// R2-H1: the same, but the user has a finger down (the auto scroll paused) when the pages of the new chapter come,
     /// and lets go after: the auto scroll goes on, takes the screen to the end of j2 and completes it there.
-    @Test(.timeLimit(.minutes(2))) func anAutoScrollPausedByADragWhenTheNewChapterLoadsCompletesItAtItsEndOnceLetGo() async throws {
+    @Test(.timeLimit(.minutes(2)), .puttingBack("Reader.autoScroll"))
+    func anAutoScrollPausedByADragWhenTheNewChapterLoadsCompletesItAtItsEndOnceLetGo() async throws {
         UserDefaults.standard.set(true, forKey: "Reader.autoScroll")
         defer { UserDefaults.standard.removeObject(forKey: "Reader.autoScroll") }
         let gate = Gate()

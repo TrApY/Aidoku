@@ -335,7 +335,11 @@ extension SuwayomiTrackerLibraryTests {
         queue: MigrationServerQueue = MigrationServerQueue()
     ) async -> (ok: Bool, duration: TimeInterval) {
         UserDefaults.standard.set("https://suwayomi.example:4567", forKey: "\(key).server")
-        server.respond("GetInLibrary", delay: serverDelay, .success(Data(#"{"data":{"manga":{"inLibrary":false}}}"#.utf8)))
+        // not there until it is added (SUWA-53 M5: the old one goes once the server confirms the new one)
+        server.respond(
+            "GetInLibrary", delay: serverDelay,
+            .success(Data(#"{"data":{"manga":{"inLibrary":false}}}"#.utf8)), .success(Data(#"{"data":{"manga":{"inLibrary":true}}}"#.utf8))
+        )
         server.respond("AddToServerLibrary", .success(Data(#"{"data":{"updateManga":{"manga":{"id":897,"inLibrary":true}}}}"#.utf8)))
         server.respond("GetTrackState", .success(Data(#"{"data":{"manga":{"chapters":{"totalCount":3},"latestReadChapter":null,"highestNumberedChapter":{"chapterNumber":3}}}}"#.utf8)))
         server.respond("GetChaptersForTrackUpdate", .success(Data(#"{"data":{"chapters":{"nodes":[{"id":11,"chapterNumber":1}]}}}"#.utf8)))
@@ -418,7 +422,7 @@ extension SuwayomiTrackerLibraryTests {
         await gate.open()
         await previous.value
         _ = await run.value
-        #expect(server.count("GetInLibrary") == 1)
+        #expect(server.count("GetInLibrary") == 2) // to add it and to confirm it
         #expect(server.variables("AddToServerLibrary").map { $0["id"] as? Int } == [897])
         await cleanUpMigration()
     }

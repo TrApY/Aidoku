@@ -149,12 +149,13 @@ extension ImagePipelineSwappingTests {
     }
 
     /// The webtoon reader opening `chapter` at its stored page, in a window.
-    func webtoon(_ manga: AidokuRunner.Manga, on chapter: AidokuRunner.Chapter) async throws -> Webtoon {
+    /// (`source`: where its pages come from, besides the ones given with `ready`)
+    func webtoon(_ manga: AidokuRunner.Manga, on chapter: AidokuRunner.Chapter, source: AidokuRunner.Source? = nil) async throws -> Webtoon {
         let modeKey = "Reader.readingMode.\(manga.identifier)"
         UserDefaults.standard.set("webtoon", forKey: modeKey)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("volver-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let reader = ReaderViewController(source: nil, manga: manga, chapter: chapter)
+        let reader = ReaderViewController(source: source, manga: manga, chapter: chapter)
         reader.appActivity = ReaderAppActivity(center: NotificationCenter(), active: true)
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)

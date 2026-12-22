@@ -87,34 +87,28 @@ import Testing
 
     /// Registered defaults live in the process-wide registration domain: only stored values must count.
     @Test func migrationIgnoresRegisteredDefaults() {
-        let registration = UserDefaults.standard.volatileDomain(forName: UserDefaults.registrationDomain)
-        defer { UserDefaults.standard.setVolatileDomain(registration, forName: UserDefaults.registrationDomain) }
-        withDefaults { defaults, domain in
-            defaults.register(defaults: [
-                PillarboxSettings.portraitKey: 50,
-                PillarboxSettings.landscapeKey: 60,
-                "Reader.pillarboxAmount": 70,
-                "Reader.pillarboxOrientation": "landscape"
-            ])
-            defaults.set(25.0, forKey: "Reader.pillarboxAmount")
-            defaults.set("portrait", forKey: "Reader.pillarboxOrientation")
-            PillarboxSettings.migrate(defaults: defaults, domain: domain)
-            let stored = defaults.persistentDomain(forName: domain) ?? [:]
-            #expect((stored[PillarboxSettings.portraitKey] as? NSNumber)?.intValue == 25)
-            #expect((stored[PillarboxSettings.landscapeKey] as? NSNumber)?.intValue == 0)
-        }
-        withDefaults { defaults, domain in
-            defaults.register(defaults: [
-                PillarboxSettings.portraitKey: 50,
-                PillarboxSettings.landscapeKey: 60,
-                "Reader.pillarboxAmount": 70,
-                "Reader.pillarboxOrientation": "landscape"
-            ])
-            // nothing stored: the old defaults (15, both), not the registered values
-            PillarboxSettings.migrate(defaults: defaults, domain: domain)
-            let stored = defaults.persistentDomain(forName: domain) ?? [:]
-            #expect((stored[PillarboxSettings.portraitKey] as? NSNumber)?.intValue == 15)
-            #expect((stored[PillarboxSettings.landscapeKey] as? NSNumber)?.intValue == 15)
+        let registered: [String: Any] = [
+            PillarboxSettings.portraitKey: 50,
+            PillarboxSettings.landscapeKey: 60,
+            "Reader.pillarboxAmount": 70,
+            "Reader.pillarboxOrientation": "landscape"
+        ]
+        RegisteredSetting.with(registered) {
+            withDefaults { defaults, domain in
+                defaults.set(25.0, forKey: "Reader.pillarboxAmount")
+                defaults.set("portrait", forKey: "Reader.pillarboxOrientation")
+                PillarboxSettings.migrate(defaults: defaults, domain: domain)
+                let stored = defaults.persistentDomain(forName: domain) ?? [:]
+                #expect((stored[PillarboxSettings.portraitKey] as? NSNumber)?.intValue == 25)
+                #expect((stored[PillarboxSettings.landscapeKey] as? NSNumber)?.intValue == 0)
+            }
+            withDefaults { defaults, domain in
+                // nothing stored: the old defaults (15, both), not the registered values
+                PillarboxSettings.migrate(defaults: defaults, domain: domain)
+                let stored = defaults.persistentDomain(forName: domain) ?? [:]
+                #expect((stored[PillarboxSettings.portraitKey] as? NSNumber)?.intValue == 15)
+                #expect((stored[PillarboxSettings.landscapeKey] as? NSNumber)?.intValue == 15)
+            }
         }
     }
 

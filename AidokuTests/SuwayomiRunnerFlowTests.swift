@@ -51,6 +51,13 @@ final class SuwayomiFakeServer: @unchecked Sendable {
     private var delays: [String: TimeInterval] = [:]
     private var calls: [(operation: String, variables: [String: Any], timeout: TimeInterval)] = []
 
+    private var handlers: [String: @Sendable ([String: String]) async throws -> Data] = [:]
+
+    /// The answer of an operation worked out from its variables (as text).
+    func answer(_ operation: String, _ handler: @escaping @Sendable ([String: String]) async throws -> Data) {
+        lock.withLock { handlers[operation] = handler }
+    }
+
     /// Queue of answers for an operation; the last one repeats.
     func respond(_ operation: String, source: String? = nil, delay: TimeInterval = 0, _ results: Result<Data, Error>...) {
         let key = source.map { "\(operation)|\($0)" } ?? operation
@@ -92,7 +99,12 @@ final class SuwayomiFakeServer: @unchecked Sendable {
             if delay > 0 {
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            let data = try result.get()
+            let handler = self.lock.withLock { self.handlers[operation] }
+            let data = if let handler {
+                try await handler(Self.variables(of: request))
+            } else {
+                try result.get()
+            }
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             return (data, response)
         }
@@ -102,6 +114,11 @@ final class SuwayomiFakeServer: @unchecked Sendable {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let query = (body["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return query.split(whereSeparator: { $0 == " " || $0 == "(" || $0 == "{" }).dropFirst().first.map(String.init) ?? ""
+    }
+
+    private static func variables(of request: URLRequest) -> [String: String] {
+        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return (body?["variables"] as? [String: Any] ?? [:]).mapValues { "\($0)" }
     }
 
     private func answer(_ request: URLRequest) -> (Result<Data, Error>, TimeInterval) {
@@ -748,7 +765,8 @@ private let nexus = "4086183896761281232" // flagged NSFW
     }
 
     private func respondMigration() {
-        server.respond("GetInLibrary", .success(notInLibrary))
+        // not there until it is added (SUWA-53 M5)
+        server.respond("GetInLibrary", .success(notInLibrary), .success(Data(#"{"data":{"manga":{"inLibrary":true}}}"#.utf8)))
         server.respond("AddToServerLibrary", .success(Data(#"{"data":{"updateManga":{"manga":{"id":897,"inLibrary":true}}}}"#.utf8)))
         server.respond("GetTrackState", .success(Data(#"{"data":{"manga":{"chapters":{"totalCount":198},"latestReadChapter":null,"highestNumberedChapter":{"chapterNumber":198}}}}"#.utf8)))
         server.respond("GetChaptersForTrackUpdate", .success(Data(#"{"data":{"chapters":{"nodes":[{"id":6764,"chapterNumber":1}]}}}"#.utf8)))
@@ -763,7 +781,7 @@ private let nexus = "4086183896761281232" // flagged NSFW
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
         let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: true)
-        await tracker.applyMigration(plan, old: old, highestChapterRead: 1)
+        await tracker.applyMigration(plan, old: old, new: new, highestChapterRead: 1)
         #expect(server.variables("AddToServerLibrary").map { $0["id"] as? Int } == [897])
         #expect(server.variables("GetChaptersForTrackUpdate").first?["mangaId"] as? Int == 897)
         #expect(server.count("MarkChaptersRead") == 1)
@@ -777,7 +795,7 @@ private let nexus = "4086183896761281232" // flagged NSFW
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
         let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: false)
-        await tracker.applyMigration(plan, old: old, highestChapterRead: nil)
+        await tracker.applyMigration(plan, old: old, new: new, highestChapterRead: nil)
         #expect(server.variables("AddToServerLibrary").map { $0["id"] as? Int } == [897])
         #expect(server.count("RemoveFromServerLibrary") == 0)
         #expect(server.count("MarkChaptersRead") == 0) // nothing read: no marks
@@ -789,17 +807,22 @@ private let nexus = "4086183896761281232" // flagged NSFW
         server.respond("AddToServerLibrary", .failure(URLError(.timedOut)))
         let tracker = makeTracker()
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
+        let other = MangaIdentifier(sourceKey: "otra", mangaKey: "1")
+        let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(
-            old: old, new: .init(sourceKey: "otra", mangaKey: "1"), oldIsServer: true, newIsServer: false, oldLeavesLibrary: true
+            old: old, new: other, oldIsServer: true, newIsServer: false, oldLeavesLibrary: true
         )
-        await tracker.applyMigration(plan, old: old, highestChapterRead: 3) // doesn't throw
+        await tracker.applyMigration(plan, old: old, new: other, highestChapterRead: 3) // doesn't throw
         #expect(server.count("AddToServerLibrary") == 0)
         #expect(server.variables("RemoveFromServerLibrary").map { $0["id"] as? Int } == [753])
-        // the new one failing to be added: logged, the old one still goes
+        // the new one failing to be added: logged, and the old one stays (SUWA-53 M5: it used to go, and the server
+        // looked for chapters of neither)
+        server.respond("GetInLibrary", .success(notInLibrary))
         let both = SuwayomiMigrationPlan.make(
-            old: old, new: .init(sourceKey: key, mangaKey: "897"), oldIsServer: true, newIsServer: true, oldLeavesLibrary: true
+            old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: true
         )
-        await tracker.applyMigration(both, old: old, highestChapterRead: 1)
-        #expect(server.count("RemoveFromServerLibrary") == 2)
+        await tracker.applyMigration(both, old: old, new: new, highestChapterRead: 1)
+        #expect(server.count("AddToServerLibrary") == 1)
+        #expect(server.count("RemoveFromServerLibrary") == 1)
     }
 }

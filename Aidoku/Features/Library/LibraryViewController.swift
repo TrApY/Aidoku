@@ -51,6 +51,9 @@ class LibraryViewController: OldMangaCollectionViewController {
         return item
     }
 
+    /// Injectable for tests.
+    var newChapters: NewChaptersCheck = .shared
+
     private lazy var refreshControl = UIRefreshControl()
     /// Reading saves the page every few seconds: refresh for it at most once a second, and only while
     /// the library can be seen (otherwise when it appears again).
@@ -114,6 +117,11 @@ class LibraryViewController: OldMangaCollectionViewController {
         }
 
         becomeFirstResponder()
+
+        // what the server found while the user was somewhere else (SUWA-50 D16)
+        Task {
+            await newChapters.run(.opening)
+        }
     }
 
     override func viewDidLoad() {

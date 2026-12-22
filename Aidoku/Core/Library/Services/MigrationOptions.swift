@@ -89,6 +89,20 @@ struct MigrationOptions: Codable, Equatable, Sendable {
     }
 }
 
+/// What to do when the destination of a migration does not reach where the user is (SUWA-53 M9).
+enum MigrationShortfallPolicy: Sendable, CaseIterable {
+    /// Ask first.
+    case ask
+    /// Never migrate it.
+    case block
+    /// Migrate without saying anything.
+    case allow
+
+    /// The only switch, and provisional: which of the three stays is still to be decided. Only a default value: the
+    /// screens and the tests get the policy as a parameter.
+    static let current: MigrationShortfallPolicy = .ask
+}
+
 /// What a migration uses outside Core Data (injectable for tests).
 struct MigrationEnvironment: @unchecked Sendable {
     var trackerLookup: @Sendable (String) -> Tracker? = { TrackerManager.getTracker(id: $0) }
@@ -100,6 +114,10 @@ struct MigrationEnvironment: @unchecked Sendable {
     var serverTasks: MigrationServerTasks?
     /// The server work of each tracker runs in order: A→B→C done quickly must not leave B on the server.
     var serverQueue: MigrationServerQueue = .shared
+    /// The source of a destination (nil: it is not installed).
+    var source: @Sendable (String) async -> AidokuRunner.Source? = { await SourceManager.shared.source(for: $0) }
+    /// What to do when a destination does not reach where the user is.
+    var shortfallPolicy: MigrationShortfallPolicy = .current
 
     static var live: MigrationEnvironment { .init() }
 }

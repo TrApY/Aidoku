@@ -11,6 +11,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private static let bannerHeight: CGFloat = 30
 
     var window: UIWindow?
+    /// Injectable for tests.
+    var newChapters: NewChaptersCheck = .shared
     private var incognitoBannerView: UIView?
 
     var totalBannerHeight: CGFloat {
@@ -63,6 +65,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         contentHideView.removeFromSuperview()
+        Task {
+            await newChapters.run(.opening)
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
@@ -70,6 +75,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
+        newChapters.schedule()
         if AppSettings.general.incognitoMode.get() {
             (scene as? UIWindowScene)?.windows.first?.addSubview(contentHideView)
         }

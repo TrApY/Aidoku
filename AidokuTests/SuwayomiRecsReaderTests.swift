@@ -241,13 +241,43 @@ enum RecsFixture {
         #expect(documents.allSatisfy { $0.hasPrefix("query ") })
     }
 
-    @Test func aMissingKeyGraphQLErrorIsNoDataNotAnError() async throws {
+    /// SUWA-45 R2 A3: this one used to say «a GraphQL error is no data» (SUWA-18, one read per session). Now the list
+    /// is read again every 60 s and an answer with errors must not look like «no recommendations».
+    @Test func anAnswerWithGraphQLErrorsIsAFailureNotAnEmptyList() async {
         defer { RecsFixture.clearServer(key) }
         server.respond("SuwaRecsForYou", .success(RecsFixture.graphQLError("meta")))
-        let result = try await reader().forYou()
-        #expect(result.entries.isEmpty)
-        #expect(result.at == nil)
+        await #expect(throws: (any Error).self) { _ = try await reader().forYou() }
         #expect(server.count("SuwaRecsMangas") == 0)
+    }
+
+    @Test func aMissingDataOrNodesIsAFailureAndAnEmptyNodesListIsNone() async throws {
+        defer { RecsFixture.clearServer(key) }
+        for answer in [#"{"data":null}"#, #"{"data":{}}"#, #"{"data":{"recs":null}}"#, #"{"data":{"recs":{"nodes":null}}}"#] {
+            server.respond("SuwaRecsForYou", .success(Data(answer.utf8)))
+            await #expect(throws: (any Error).self) { _ = try await reader().forYou() }
+        }
+        server.respond("SuwaRecsForYou", .success(Data(#"{"data":{"recs":{"nodes":[]},"estado":{"nodes":[]}}}"#.utf8)))
+        #expect(try await reader().forYou().entries.isEmpty)
+    }
+
+    @Test func theTitlesQueryFailingIsAFailureToo() async {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("SuwaRecsForYou", .success(RecsFixture.forYouAnswer(recs: RecsFixture.list([(1645, RecsFixture.crab, "uno")]), estado: nil)))
+        for answer in [RecsFixture.graphQLError("mangas"), Data(#"{"data":{"mangas":null}}"#.utf8), Data(#"{"data":{"mangas":{"nodes":null}}}"#.utf8)] {
+            server.respond("SuwaRecsMangas", .success(answer))
+            await #expect(throws: (any Error).self) { _ = try await reader().forYou() }
+        }
+    }
+
+    @Test func aRelatedAnswerWithoutTheMangaOrItsMetaIsAFailure() async throws {
+        defer { RecsFixture.clearServer(key) }
+        for answer in [RecsFixture.graphQLError("manga"), Data(#"{"data":null}"#.utf8), Data(#"{"data":{"manga":{"meta":null}}}"#.utf8)] {
+            server.respond("SuwaRecsRelated", .success(answer))
+            await #expect(throws: (any Error).self) { _ = try await reader().related(mangaId: 156) }
+        }
+        // the manga exists and has no related meta: none
+        server.respond("SuwaRecsRelated", .success(RecsFixture.relatedAnswer(nil)))
+        #expect(try await reader().related(mangaId: 156).isEmpty)
     }
 
     @Test func noMetasIsEmptyWithoutAskingForMangas() async throws {

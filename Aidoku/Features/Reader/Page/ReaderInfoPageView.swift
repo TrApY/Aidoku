@@ -32,6 +32,13 @@ class ReaderInfoPageView: UIView {
         }
     }
 
+    /// What there is between two chapters (SUWA-51 D27); without it nothing is said.
+    var noticeBetween: ((AidokuRunner.Chapter, AidokuRunner.Chapter) -> ChapterGaps.Notice?)? {
+        didSet {
+            updateLabelText()
+        }
+    }
+
     let noChapterLabel = UILabel()
     let skippingChaptersView = UIStackView()
     let skippingChaptersLabel = UILabel()
@@ -133,8 +140,10 @@ class ReaderInfoPageView: UIView {
         noChapterLabel.textColor = secondaryColor
     }
 
-    func chapterDifference(higherChapterNumber: Float, lowerChapterNumber: Float) -> Int {
-        Int(floor(higherChapterNumber) - floor(lowerChapterNumber))
+    private func updateSkippedChapters(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter) {
+        let text = noticeBetween?(from, to)?.text
+        skippingChaptersLabel.text = text
+        skippingChaptersView.isHidden = text == nil
     }
 
     func updateLabelText() {
@@ -144,19 +153,7 @@ class ReaderInfoPageView: UIView {
             topChapterTitleLabel.text = previousChapter.formattedTitle()
             bottomChapterLabel.text = NSLocalizedString("CURRENT_COLON")
             bottomChapterTitleLabel.text = currentChapter.formattedTitle()
-            if
-                let currChapterNum = currentChapter.chapterNumber,
-                let prevChapterNum = previousChapter.chapterNumber
-            {
-                let chapterDifference = chapterDifference(higherChapterNumber: currChapterNum, lowerChapterNumber: prevChapterNum)
-                let shouldSkipChapters = chapterDifference > 1
-                skippingChaptersView.isHidden = !shouldSkipChapters
-                if shouldSkipChapters {
-                    skippingChaptersLabel.text = String(format: NSLocalizedString("SKIPPING_CHAPTERS"), chapterDifference)
-                }
-            } else {
-                skippingChaptersView.isHidden = true
-            }
+            updateSkippedChapters(from: previousChapter, to: currentChapter)
             noChapterLabel.isHidden = true
             stackView.isHidden = false
         } else if let nextChapter {
@@ -164,19 +161,7 @@ class ReaderInfoPageView: UIView {
             topChapterTitleLabel.text = currentChapter.formattedTitle()
             bottomChapterLabel.text = NSLocalizedString("NEXT_COLON")
             bottomChapterTitleLabel.text = nextChapter.formattedTitle()
-            if
-                let currChapterNum = currentChapter.chapterNumber,
-                let nextChapterNum = nextChapter.chapterNumber
-            {
-                let chapterDifference = chapterDifference(higherChapterNumber: nextChapterNum, lowerChapterNumber: currChapterNum)
-                let shouldSkipChapters = chapterDifference > 1
-                skippingChaptersView.isHidden = !shouldSkipChapters
-                if shouldSkipChapters {
-                    skippingChaptersLabel.text = String(format: NSLocalizedString("SKIPPING_CHAPTERS"), chapterDifference)
-                }
-            } else {
-                skippingChaptersView.isHidden = true
-            }
+            updateSkippedChapters(from: currentChapter, to: nextChapter)
             noChapterLabel.isHidden = true
             stackView.isHidden = false
         } else {

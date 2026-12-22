@@ -18,6 +18,12 @@ enum SuwayomiRecs {
     static let relatedKey = "suwa.related.v1"
     /// Global meta: state of the last run.
     static let statusKey = "suwa.recs.estado.v1"
+    /// Global meta: up to 30 more, same format and the same `at` as the list (SUWA-45 D3, R2).
+    static let reserveKey = "suwa.recs.reserva.v1"
+    /// How many «Para ti» shows.
+    static let visibleLimit = 20
+    /// R7: how long what is shown stays fresh when the tab or the app comes back.
+    static let refreshInterval: TimeInterval = 60
     /// Longest wait for a whole read (meta + titles and covers).
     static let timeout: TimeInterval = 10
 
@@ -56,6 +62,11 @@ enum SuwayomiRecs {
 
         var id: Int { mangaId }
 
+        /// The server source id (the last part of the child key `<connection>.<id>`).
+        var serverSourceId: String {
+            String(sourceKey.split(separator: ".").last ?? "")
+        }
+
         var manga: AidokuRunner.Manga {
             .init(sourceKey: sourceKey, key: "\(mangaId)", title: title, cover: cover)
         }
@@ -66,6 +77,32 @@ enum SuwayomiRecs {
         let at: String?
         let entries: [Entry]
         let status: Status?
+        /// SUWA-45 D3: what follows the list, only if the service published it with the same `at` (R2).
+        var reserve: [Entry] = []
+        /// The service published a reserve (even an empty one) for this list.
+        var reservePublished = false
+    }
+
+    /// What one read of «Para ti» brings: the result and the discards on the server (nil: they couldn't be read).
+    struct ForYouRead: Sendable {
+        let result: ForYouResult
+        let discards: [SuwayomiDiscard]?
+    }
+
+    /// What «Para ti» shows (D3): list and reserve together without repeats and without what is hidden, the
+    /// first 20. The filter is applied here, when drawing, never when the lists are stored (R11).
+    static func visible(
+        _ result: ForYouResult,
+        isHidden: (Entry) -> Bool,
+        limit: Int = visibleLimit
+    ) -> [Entry] {
+        var seen = Set<Int>()
+        var shown: [Entry] = []
+        for entry in result.entries + result.reserve where seen.insert(entry.mangaId).inserted && !isHidden(entry) {
+            shown.append(entry)
+            if shown.count == limit { break }
+        }
+        return shown
     }
 
     // MARK: Decoding (D3)
@@ -231,6 +268,45 @@ enum SuwayomiRecs {
         }
     }
 
+    // MARK: SUWA-45 · «Relacionados» and the manga page
+
+    /// The service keeps 15 «Relacionados» and the page shows 10 (D23, R11).
+    static let relatedLimit = 10
+
+    /// «Relacionados» when drawing: without what is discarded, the first 10.
+    static func relatedVisible(_ entries: [Entry], isHidden: (Entry) -> Bool, limit: Int = relatedLimit) -> [Entry] {
+        var seen = Set<Int>()
+        return Array(entries.filter { seen.insert($0.mangaId).inserted && !isHidden($0) }.prefix(limit))
+    }
+
+    /// «Relacionados» stays drawn while there is a notice, even if its last card was discarded (so «Deshacer» stays).
+    static func showsRelatedSection(visible: [Entry], notice: ForYouNotice?) -> Bool {
+        !visible.isEmpty || notice != nil
+    }
+
+    /// Where a discard of a manga page goes: only a manga of a server source that isn't in the library (D18).
+    static func discardTarget(
+        sourceKey: String,
+        mangaKey: String,
+        inLibrary: Bool,
+        child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) }
+    ) -> (parentKey: String, serverSourceId: String, mangaId: Int)? {
+        guard !inLibrary, let config = child(sourceKey), let mangaId = Int(mangaKey) else { return nil }
+        return (config.parentKey, config.serverSourceId, mangaId)
+    }
+
+    /// D8: a manga that goes into the library loses its discard.
+    @MainActor
+    static func libraryAdded(
+        sourceKey: String,
+        mangaKey: String,
+        child: (String) -> SuwayomiServerSourceConfig? = { SuwayomiConnections.shared.child($0) },
+        storeFor: (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
+    ) {
+        guard let config = child(sourceKey), let mangaId = Int(mangaKey) else { return }
+        storeFor(config.parentKey).libraryAdded(mangaId: mangaId)
+    }
+
     // MARK: Explorar › Para ti (A3)
 
     /// «Actualizado: <fecha>» from the `at` of `suwa.recs.v1` (nil if it can't be read).
@@ -283,7 +359,9 @@ enum SuwayomiRecs {
 
         struct DataContainer: Decodable, Sendable {
             let recs: MetaConnection?
+            let reserva: MetaConnection?
             let estado: MetaConnection?
+            let descartes: MetaConnection?
         }
     }
 
@@ -351,7 +429,13 @@ struct SuwayomiRecsReader: Sendable {
               recs: metas(condition: {key: "\(SuwayomiRecs.forYouKey)"}) {
                 nodes { key value }
               }
+              reserva: metas(condition: {key: "\(SuwayomiRecs.reserveKey)"}) {
+                nodes { key value }
+              }
               estado: metas(condition: {key: "\(SuwayomiRecs.statusKey)"}) {
+                nodes { key value }
+              }
+              descartes: metas(filter: {key: {startsWith: "\(SuwayomiDiscardCodec.prefix)"}}) {
                 nodes { key value }
               }
             }
@@ -390,15 +474,38 @@ struct SuwayomiRecsReader: Sendable {
         }
     }
 
-    func forYou() async throws -> SuwayomiRecs.ForYouResult {
+    /// Everything «Para ti» needs in one query (R7): list, reserve, state and the discards.
+    func forYouRead() async throws -> SuwayomiRecs.ForYouRead {
         try await SuwayomiRecs.withDeadline(deadline) { [self] in
             let baseUrl = try helper.getConfiguredServer()
             let response: SuwayomiRecs.ForYouResponse = try await helper.request(body: ForYouPayload(), timeout: deadline)
-            let list = SuwayomiRecs.decode(response.data?.recs?.nodes?.first?.value)
+            // an answer with errors, or without the list's nodes, is a failure and not «no recommendations» (A3)
+            guard let recsNodes = response.data?.recs?.nodes else { throw SourceError.networkError }
+            let list = SuwayomiRecs.decode(recsNodes.first?.value)
+            let reserve = SuwayomiRecs.decode(response.data?.reserva?.nodes?.first?.value)
+            // R2: a reserve of another night is not this list's
+            let published = list.at != nil && reserve.at == list.at
             let status = SuwayomiRecs.decodeStatus(response.data?.estado?.nodes?.first?.value)
-            let entries = try await resolve(list.items, baseUrl: baseUrl, excluding: nil)
-            return .init(at: list.at, entries: entries, status: status)
+            let reserveItems = published ? reserve.items : []
+            let entries = try await resolve(list.items + reserveItems, baseUrl: baseUrl, excluding: nil)
+            let listIds = Set(list.items.map(\.mangaId))
+            let result = SuwayomiRecs.ForYouResult(
+                at: list.at,
+                entries: entries.filter { listIds.contains($0.mangaId) },
+                status: status,
+                reserve: entries.filter { !listIds.contains($0.mangaId) },
+                reservePublished: published
+            )
+            // a missing answer is not «none» (R10): nil keeps the last known discards
+            let discards = response.data?.descartes?.nodes.map { nodes in
+                nodes.compactMap { node in node.key.flatMap { SuwayomiDiscardCodec.decode(key: $0, value: node.value) } }
+            }
+            return .init(result: result, discards: discards)
         }
+    }
+
+    func forYou() async throws -> SuwayomiRecs.ForYouResult {
+        try await forYouRead().result
     }
 
     func related(mangaId: Int) async throws -> [SuwayomiRecs.Entry] {
@@ -408,7 +515,8 @@ struct SuwayomiRecsReader: Sendable {
                 body: RelatedPayload(variables: .init(mangaId: mangaId)),
                 timeout: deadline
             )
-            let value = response.data?.manga?.meta?.first { $0.key == SuwayomiRecs.relatedKey }?.value
+            guard let meta = response.data?.manga?.meta else { throw SourceError.networkError } // A3
+            let value = meta.first { $0.key == SuwayomiRecs.relatedKey }?.value
             let list = SuwayomiRecs.decode(value)
             return try await resolve(list.items, baseUrl: baseUrl, excluding: mangaId)
         }
@@ -422,9 +530,10 @@ struct SuwayomiRecsReader: Sendable {
             body: MangasPayload(variables: .init(ids: ids)),
             timeout: deadline
         )
+        guard let nodes = response.data?.mangas?.nodes else { throw SourceError.networkError } // A3
         return SuwayomiRecs.entries(
             items: items,
-            nodes: response.data?.mangas?.nodes ?? [],
+            nodes: nodes,
             parentKey: parentKey,
             baseUrl: baseUrl,
             excluding: excluding
@@ -473,5 +582,11 @@ actor SuwayomiRecsCache {
 
     func removeAll() {
         values.removeAll()
+    }
+
+    /// One entry, in memory and in Caches/ (the list of a server that is no longer the one in use).
+    func remove(_ key: String) {
+        values[key] = nil
+        if let url = fileUrl(key) { try? FileManager.default.removeItem(at: url) }
     }
 }

@@ -17,7 +17,7 @@ import UIKit
 @testable import Aidoku
 
 @MainActor
-@Suite(.serialized) struct ReaderTextScrollChapterTests {
+@Suite(.serialized, .puttingBack("Reader.textReaderStyle")) struct ReaderTextScrollChapterTests {
     private let previous = AidokuRunner.Chapter(key: "t1", chapterNumber: 1)
     private let current = AidokuRunner.Chapter(key: "t2", chapterNumber: 2)
 

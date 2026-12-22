@@ -39,6 +39,8 @@ protocol LibraryRepository: Sendable {
     /// Removes one manga from the library: the manga (only its entry if it is a local file), its chapters and its
     /// tracks, in one save (§1.3 nº 7).
     @discardableResult func remove(_ id: MangaIdentifier) async -> LibraryRemovalResult
+    /// Takes the manga out of the library and leaves everything else: the manga, its chapters and its tracks.
+    @discardableResult func removeEntry(_ id: MangaIdentifier) async -> Bool
     /// Removes several, in batches of 100, in one save (§1.3 nº 8).
     @discardableResult func remove(_ ids: [MangaIdentifier]) async -> LibraryRemovalResult
     /// What undoing the removal of these manga needs, in their order (those not stored are left out).

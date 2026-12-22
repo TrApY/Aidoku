@@ -29,8 +29,37 @@ actor MangaManager {
     private let libraryRefreshBodyOverride: LibraryRefreshBody?
     private let rescheduleOverride: (@Sendable () -> Void)?
 
-    init(libraryRefreshBody: LibraryRefreshBody? = nil, reschedule: (@Sendable () -> Void)? = nil) {
+    /// What a library refresh uses outside of it (injectable for tests).
+    struct RefreshEnvironment: Sendable {
+        /// The user agent, the sources and the tracker updates that failed, before anything.
+        var prepare: @Sendable () async -> Void = {
+            _ = await UserAgentProvider.shared.getUserAgent()
+            await SourceManager.shared.waitForSourcesLoad()
+            // process failed tracker updates first
+            await TrackerManager.shared.processPendingUpdates()
+        }
+        var repositories: @Sendable () -> DataRepositories = { .shared }
+        var loadedSourceKeys: @Sendable () async -> Set<String> = { await Set(SourceManager.shared.getLoadedSources().map { $0.key }) }
+        var source: @Sendable (String) async -> AidokuRunner.Source? = { await SourceManager.shared.source(for: $0) }
+        var isOnWifi: @Sendable () -> Bool = { Reachability.getConnectionType() == .wifi }
+        var isInBackground: @Sendable () async -> Bool = { await UIApplication.shared.applicationState != .active }
+        var ensureAhead: @Sendable (AidokuRunner.Manga) async -> Void = {
+            await DownloadManager.shared.ensureAheadDownloaded(manga: $0)
+        }
+        var notifications: NotificationManager = .shared
+        var newChapters: NewChaptersCheck = .shared
+        var writes: SuwayomiSearchLimiter = .libraryWrites
+    }
+
+    private let refreshEnvironment: RefreshEnvironment
+
+    init(
+        libraryRefreshBody: LibraryRefreshBody? = nil,
+        refreshEnvironment: RefreshEnvironment = .init(),
+        reschedule: (@Sendable () -> Void)? = nil
+    ) {
         libraryRefreshBodyOverride = libraryRefreshBody
+        self.refreshEnvironment = refreshEnvironment
         rescheduleOverride = reschedule
     }
 
@@ -185,6 +214,7 @@ extension MangaManager {
 
         let mangaId = manga.identifier
         await MainActor.run {
+            SuwayomiRecs.libraryAdded(sourceKey: manga.sourceKey, mangaKey: manga.key) // SUWA-45 D8
             NotificationCenter.default.post(name: .addToLibrary, object: mangaId)
             NotificationCenter.default.post(name: .updateLibrary, object: nil)
         }
@@ -358,28 +388,33 @@ extension MangaManager {
             // spawn new library refresh
             AppSettings.flags.libraryRefreshInProgress.set(true)
             libraryRefreshTask = Task {
-                await doLibraryRefresh(
-                    category: category,
-                    skipReachabilityCheck: skipReachabilityCheck,
-                    forceOrigin: fromUser,
-                    forceAll: forceAll,
-                    task: task,
-                    refreshStarted: {
-                        await tabController?.showLibraryRefreshView()
+                let refresh = { @Sendable [self] in
+                    await doLibraryRefresh(
+                        category: category,
+                        skipReachabilityCheck: skipReachabilityCheck,
+                        forceOrigin: fromUser,
+                        forceAll: forceAll,
+                        task: task,
+                        refreshStarted: {
+                            await tabController?.showLibraryRefreshView()
 
-                        self.onLibraryRefreshProgress = { progress in
-                            tabController?.setLibraryRefreshProgress(Float(progress.fractionCompleted))
-                            task?.progress.totalUnitCount = progress.totalUnitCount
-                            task?.progress.completedUnitCount = progress.completedUnitCount
-                            if let task = task as? BGContinuedProcessingTask {
-                                task.updateTitle(
-                                    NSLocalizedString("REFRESHING_LIBRARY"),
-                                    subtitle: String(format: NSLocalizedString("%i_OF_%i"), progress.completedUnitCount, progress.totalUnitCount)
-                                )
+                            await self.setLibraryRefreshProgress { progress in
+                                tabController?.setLibraryRefreshProgress(Float(progress.fractionCompleted))
+                                task?.progress.totalUnitCount = progress.totalUnitCount
+                                task?.progress.completedUnitCount = progress.completedUnitCount
+                                if let task = task as? BGContinuedProcessingTask {
+                                    task.updateTitle(
+                                        NSLocalizedString("REFRESHING_LIBRARY"),
+                                        subtitle: String(format: NSLocalizedString("%i_OF_%i"), progress.completedUnitCount, progress.totalUnitCount)
+                                    )
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
+                // never at the same time as a series read again by the check of new chapters (SUWA-50 D17); cancelled
+                // while it waits for its turn, it does nothing
+                try? await refreshEnvironment.writes.run(refresh)
                 libraryRefreshTask = nil
                 AppSettings.flags.libraryRefreshInProgress.reset()
             }
@@ -410,10 +445,6 @@ extension MangaManager {
         excludedCategories: [String] = [],
         loadedSourceKeys: Set<String>
     ) async -> Bool {
-        // update strategy is never
-        if manga.updateStrategy == .never {
-            return true
-        }
         // next update time hasn't been reached
         if let nextUpdateTime = manga.nextUpdateTime {
             if nextUpdateTime > Date() {
@@ -424,12 +455,28 @@ extension MangaManager {
         if !loadedSourceKeys.contains(manga.sourceId) {
             return true
         }
+        return await Self.isSkippedBySettings(
+            manga, options: options, excludedCategories: excludedCategories, repositories: refreshEnvironment.repositories()
+        )
+    }
+
+    /// Whether the settings leave a manga out of the updates (also of the notices of new chapters: SUWA-50 D13).
+    static func isSkippedBySettings(
+        _ manga: Manga,
+        options: [String],
+        excludedCategories: [String],
+        repositories: DataRepositories
+    ) async -> Bool {
+        // update strategy is never
+        if manga.updateStrategy == .never {
+            return true
+        }
         // completed
         if options.contains("completed") && manga.status == .completed {
             return true
         }
         // has unread chapters
-        if options.contains("hasUnread"), await DataRepositories.shared.chapters.unreadCount(
+        if options.contains("hasUnread"), await repositories.chapters.unreadCount(
             of: manga.identifier,
             language: manga.langFilter,
             scanlators: manga.scanlatorFilter
@@ -437,7 +484,7 @@ extension MangaManager {
             return true
         }
         // has no read chapters
-        if options.contains("notStarted"), await DataRepositories.shared.chapters.readCount(
+        if options.contains("notStarted"), await repositories.chapters.readCount(
             of: manga.identifier,
             language: manga.langFilter,
             scanlators: manga.scanlatorFilter
@@ -447,7 +494,7 @@ extension MangaManager {
 
         if !excludedCategories.isEmpty {
             // check if excluded via category
-            let categories = await DataRepositories.shared.categories.categories(of: manga.identifier)
+            let categories = await repositories.categories.categories(of: manga.identifier)
 
             if !categories.isEmpty {
                 if excludedCategories.contains(where: categories.contains) {
@@ -472,26 +519,30 @@ extension MangaManager {
             return
         }
 
-        // make sure user agent and sources have loaded before doing library refresh
-        _ = await UserAgentProvider.shared.getUserAgent()
-        await SourceManager.shared.waitForSourcesLoad()
+        let environment = refreshEnvironment
 
-        // process failed tracker updates first
-        await TrackerManager.shared.processPendingUpdates()
+        // make sure user agent and sources have loaded before doing library refresh
+        await environment.prepare()
 
         // fetch all library items from db
-        let allManga = await DataRepositories.shared.library.refreshEntries(category: category).map { $0.toManga() }
+        let allManga = await environment.repositories().library.refreshEntries(category: category).map { $0.toManga() }
 
         // ensure there are manga to update
         guard !allManga.isEmpty else {
             return
         }
 
+        let isBackground = await environment.isInBackground()
+        let notificationsEnabled = isBackground && environment.notifications.isEnabled()
+        // the series of the Suwayomi servers are told by their own check, made now in case the system never gave it its
+        // task; this refresh says nothing of the ones that check answers for (SUWA-50 D17)
+        let covered = notificationsEnabled ? await environment.newChapters.run(.daily) : []
+
         // check if connected to wi-fi
         if
             !skipReachabilityCheck,
             AppSettings.library.updateOnlyOnWifi.get(),
-            Reachability.getConnectionType() != .wifi
+            !environment.isOnWifi()
         {
             return
         }
@@ -502,7 +553,7 @@ extension MangaManager {
 
         await refreshStarted?()
 
-        let allLoadedSourceKeys = await Set(SourceManager.shared.getLoadedSources().map { $0.key })
+        let allLoadedSourceKeys = await environment.loadedSourceKeys()
 
         // filter items that we should skip
         var filteredManga: [Manga] = []
@@ -521,8 +572,6 @@ extension MangaManager {
         let total = filteredManga.count
         var completed = 0
 
-        let isBackground = await UIApplication.shared.applicationState != .active
-        let notificationsEnabled = isBackground && NotificationManager.shared.isEnabled()
         var pendingNotifications: [NotificationManager.NewChaptersSummary] = []
 
         let newDetails = await {
@@ -535,7 +584,7 @@ extension MangaManager {
                 // the user's pull to refresh makes Suwayomi search the scan's website now (SUWA-34)
                 guard
                     let newManga = try? await SuwayomiServerSources.withOriginFetch(forced: forceOrigin, {
-                        try await SourceManager.shared.source(for: manga.sourceId)?
+                        try await environment.source(manga.sourceId)?
                             .getMangaUpdate(manga: manga.toNew(), needsDetails: updateMetadata, needsChapters: true)
                     })
                 else {
@@ -552,13 +601,14 @@ extension MangaManager {
                 let mangaId = manga.identifier
                 let mangaTitle = manga.title
 
-                let outcome = await DataRepositories.shared.library.refresh(mangaId, with: newManga, updateMetadata: updateMetadata)
+                let outcome = await environment.repositories().library.refresh(mangaId, with: newManga, updateMetadata: updateMetadata)
                 let foundNewChapters = (outcome?.newChapterCount ?? 0) > 0
                 let summary: NotificationManager.NewChaptersSummary? = if let outcome, outcome.notifiableCount > 0 {
                     NotificationManager.NewChaptersSummary(
                         mangaIdentifier: mangaId,
                         mangaTitle: outcome.title.isEmpty ? (mangaTitle ?? "") : outcome.title,
-                        chapterCount: outcome.notifiableCount
+                        chapterCount: outcome.notifiableCount,
+                        lastChapter: newManga.chapters?.first?.key ?? "" // newest first
                     )
                 } else {
                     nil
@@ -566,10 +616,10 @@ extension MangaManager {
 
                 if foundNewChapters {
                     // «descarga adelantada»: queue the new chapters that fall in the window
-                    await DownloadManager.shared.ensureAheadDownloaded(manga: manga.toNew())
+                    await environment.ensureAhead(manga.toNew())
                 }
 
-                if notificationsEnabled, let summary {
+                if notificationsEnabled, let summary, !covered.contains(mangaId) {
                     pendingNotifications.append(summary)
                 }
 
@@ -582,7 +632,7 @@ extension MangaManager {
         }()
 
         if notificationsEnabled, !pendingNotifications.isEmpty {
-            await NotificationManager.shared.notifyNewChapters(pendingNotifications)
+            await environment.notifications.notifyNewChapters(pendingNotifications)
         }
 
         if updateMetadata {
@@ -593,6 +643,10 @@ extension MangaManager {
         }
 
         AppSettings.library.lastUpdated.set(Date.now)
+    }
+
+    private func setLibraryRefreshProgress(_ onProgress: @escaping @MainActor @Sendable (Progress) -> Void) {
+        onLibraryRefreshProgress = onProgress
     }
 
     private func updateLibraryRefreshProgress(_ progress: Progress) {
@@ -668,6 +722,7 @@ extension MangaManager {
 // MARK: Migration
 extension MangaManager {
     /// The old choices (Copy / Migrate / Migrate and keep history), carrying everything over.
+    @discardableResult
     func migrate(
         copy: Bool,
         forceRemoveFromLibrary: Bool = false,
@@ -675,7 +730,7 @@ extension MangaManager {
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]] = [:],
         progressReport: (@Sendable (Float) -> Void)? = nil
-    ) async {
+    ) async -> MigrationReport {
         await migrate(
             options: .init(copy: copy, forceRemoveFromLibrary: forceRemoveFromLibrary),
             fromSeries: fromSeries,
@@ -685,18 +740,24 @@ extension MangaManager {
         )
     }
 
+    /// Each entry on its own: one whose destination doesn't answer, has no chapters, falls short (unless
+    /// `allowShortfall`) or can't be saved stays exactly as it was, and the report says why (SUWA-53). Those without a
+    /// destination are not in the report.
+    @discardableResult
     func migrate(
         options: MigrationOptions,
         fromSeries: [AidokuRunner.Manga],
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]] = [:],
+        allowShortfall: Bool = false,
         environment: MigrationEnvironment = .live,
         progressReport: (@Sendable (Float) -> Void)? = nil
-    ) async {
+    ) async -> MigrationReport {
         let newDetails = await fetchNewDetails(
             fromSeries: fromSeries,
             toSeries: toSeries,
             withChapters: withChapters,
+            environment: environment,
             progressReport: { counter in
                 if let progressReport {
                     progressReport(Float(counter) / Float(fromSeries.count * 2))
@@ -704,30 +765,50 @@ extension MangaManager {
             }
         )
 
-        await withTaskGroup(of: (from: AidokuRunner.Manga, to: AidokuRunner.Manga)?.self) { group in
+        @Sendable func migrateOne(_ oldManga: AidokuRunner.Manga) async -> MigrationReport {
+            let id = oldManga.identifier
+            guard let details = newDetails[id] else { return .init() }
+
+            var reason = details.failure
+            if reason == nil {
+                let migrated = await Self.migrate(
+                    options: options,
+                    from: oldManga,
+                    to: details.manga,
+                    withChapters: details.chapters,
+                    allowShortfall: allowShortfall,
+                    environment: environment,
+                    onFailure: { reason = $0 }
+                )
+                if let migrated {
+                    return .init(migrated: [.init(from: migrated.0, to: migrated.1)])
+                }
+            }
+            return .init(failures: [
+                .init(series: oldManga, destination: details.manga, sourceName: details.sourceName, reason: reason ?? .notSaved)
+            ])
+        }
+
+        var report = await withTaskGroup(of: MigrationReport.self) { group in
             let batchSize = 10
             var counter = fromSeries.count
+            var report = MigrationReport()
 
             for i in stride(from: 0, to: fromSeries.count, by: batchSize) {
                 let batch = Array(fromSeries[i..<min(i + batchSize, fromSeries.count)])
 
+                // the ones with the same destination go one after another: at once, none sees what the others stored, and
+                // the destination ends up there twice
+                var waiting: [MangaIdentifier: [AidokuRunner.Manga]] = [:]
                 for oldManga in batch {
-                    group.addTask {
-                        guard
-                            let details = newDetails[oldManga.key]
-                        else { return nil }
-
-                        let newManga = details.0
-                        let newChapters = details.1
-
-                        return await Self.migrate(
-                            options: options,
-                            from: oldManga,
-                            to: newManga,
-                            withChapters: newChapters,
-                            environment: environment
-                        )
+                    if let destination = newDetails[oldManga.identifier]?.manga.identifier {
+                        if waiting[destination] != nil {
+                            waiting[destination]?.append(oldManga)
+                            continue
+                        }
+                        waiting[destination] = []
                     }
+                    group.addTask { await migrateOne(oldManga) }
                 }
 
                 for await result in group {
@@ -735,15 +816,24 @@ extension MangaManager {
                     if let progressReport {
                         progressReport(Float(counter) / Float(fromSeries.count * 2))
                     }
-                    if let result {
-                        // the enhanced trackers are bound with the server work, after the migration
-                        if !options.keepOriginal {
-                            NotificationCenter.default.post(name: .migratedManga, object: result)
+                    report.add(result)
+                    if let destination = result.migrated.first?.to.identifier ?? result.failures.first?.destination.identifier,
+                       let next = waiting[destination]?.first {
+                        waiting[destination]?.removeFirst()
+                        group.addTask { await migrateOne(next) }
+                    }
+                    // the enhanced trackers are bound with the server work, after the migration
+                    if !options.keepOriginal {
+                        for migrated in result.migrated {
+                            NotificationCenter.default.post(name: .migratedManga, object: (from: migrated.from, to: migrated.to))
                         }
                     }
                 }
             }
+            return report
         }
+        report.sortFailures(by: fromSeries)
+        return report
     }
 
     /// The manga's own settings on the device go to the new entry (copied if the old one stays).
@@ -764,26 +854,48 @@ extension MangaManager {
         }
     }
 
-    /// One entry. Internal for tests (no source needed: the new details and chapters come in).
+    /// One entry. Internal for tests (no source needed: the new details and chapters come in). nil if it was not
+    /// migrated: `onFailure` says why, and nothing of the original was touched.
     static func migrate(
         options: MigrationOptions,
         from oldManga: AidokuRunner.Manga,
         to newManga: AidokuRunner.Manga,
         withChapters newChapters: [AidokuRunner.Chapter],
-        environment: MigrationEnvironment = .live
+        allowShortfall: Bool = false,
+        environment: MigrationEnvironment = .live,
+        onFailure: (MigrationFailure.Reason) -> Void = { _ in }
     ) async -> (AidokuRunner.Manga, AidokuRunner.Manga)? {
+        // before the first write (SUWA-53 M1): without chapters there is nowhere to take what was read
+        guard !newChapters.isEmpty else {
+            onFailure(.noChapters)
+            return nil
+        }
+        // nor one that does not reach where the user is, unless they said so (SUWA-53 M9)
+        let checksShortfall = switch environment.shortfallPolicy {
+            case .ask: !allowShortfall
+            case .block: true
+            case .allow: false
+        }
+        // only replacing and carrying what was read over loses the place
+        if checksShortfall && options.readChapters && !options.keepOriginal {
+            let read = await DataRepositories.shared.history.migrationEntries(of: oldManga.identifier)
+            if let shortfall = MigrationShortfall.check(old: read, newChapters: newChapters) {
+                onFailure(.shortfall(shortfall))
+                return nil
+            }
+        }
         // keep the original = add the new entry next to it (the old «copy»); otherwise replace it
         let copy = options.keepOriginal
-        // migrate settings
-        moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy)
         // was the new entry already in the library (it keeps its own categories)
         var newWasInLibrary = false
+        // or stored out of it, with what it had
+        var newWasStored = false
         // add new item to library if copying
         if copy {
-            // whether the new manga is stored (D-L11-4): that is all the closure here gave, its details and chapters
-            // were never saved (its context was dropped)
-            let inLibrary = await DataRepositories.shared.manga.contains(newManga.identifier)
+            // stored is not in the library (SUWA-53 M8)
+            let inLibrary = await DataRepositories.shared.library.contains(newManga.identifier)
             newWasInLibrary = inLibrary
+            newWasStored = await DataRepositories.shared.manga.contains(newManga.identifier)
             if !inLibrary {
                 // the enhanced trackers are bound once the history is carried over
                 await MangaManager.shared.addToLibrary(
@@ -827,7 +939,26 @@ extension MangaManager {
         }
         let result = outcome.map { ($0.from, $0.to) }
 
+        if result == nil {
+            // the new entry was added just for this (SUWA-53 M7)
+            if copy && !newWasInLibrary {
+                if newWasStored {
+                    // it goes back to where it was, with its chapters, its tracks and its download ahead
+                    await DataRepositories.shared.library.removeEntry(newManga.identifier)
+                    await MainActor.run {
+                        NotificationCenter.default.post(name: .removeFromLibrary, object: newManga.identifier)
+                        NotificationCenter.default.post(name: .updateLibrary, object: nil)
+                    }
+                } else {
+                    await MangaManager.shared.removeFromLibrary(mangaId: newManga.identifier)
+                }
+            }
+            onFailure(.notSaved)
+        }
+
         if result != nil {
+            // the manga's own settings, only once it is saved: a failed migration leaves them (SUWA-53 M4)
+            moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy)
             DownloadAheadSetting.migrate(from: oldManga.identifier, to: newManga.identifier, copy: copy)
         }
 
@@ -846,7 +977,7 @@ extension MangaManager {
             let task = environment.serverQueue.enqueue(queueKey) {
                 await SuwayomiHelper.$requestTimeout.withValue(SuwayomiTracker.migrationRequestTimeout) {
                     if let suwayomiTracker, suwayomiPlan != .none {
-                        await suwayomiTracker.applyMigration(suwayomiPlan, old: oldId, highestChapterRead: highestRead)
+                        await suwayomiTracker.applyMigration(suwayomiPlan, old: oldId, new: newId, highestChapterRead: highestRead)
                     }
                     if bind {
                         await TrackerManager.shared.bindEnhancedTrackers(manga: newManga)
@@ -870,18 +1001,28 @@ extension MangaManager {
         return result
     }
 
+    /// The destination of one entry, as it came.
+    private struct NewDetails: Sendable {
+        var manga: AidokuRunner.Manga
+        var chapters: [AidokuRunner.Chapter] = []
+        var sourceName: String
+        var failure: MigrationFailure.Reason?
+    }
+
+    /// The destinations of the entries that have one, by the whole identifier of the entry (SUWA-53 M6).
     private func fetchNewDetails(
         fromSeries: [AidokuRunner.Manga],
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]],
+        environment: MigrationEnvironment,
         progressReport: (Int) -> Void
-    ) async -> [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])] {
+    ) async -> [MangaIdentifier: NewDetails] {
         await withTaskGroup(
-            of: (String, AidokuRunner.Manga, [AidokuRunner.Chapter])?.self,
-            returning: [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])].self
+            of: (MangaIdentifier, NewDetails)?.self,
+            returning: [MangaIdentifier: NewDetails].self
         ) { group in
             let batchSize = 5
-            var ret: [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])] = [:]
+            var ret: [MangaIdentifier: NewDetails] = [:]
             var counter = 0
 
             for i in stride(from: 0, to: fromSeries.count, by: batchSize) {
@@ -889,24 +1030,9 @@ extension MangaManager {
 
                 for oldManga in batch {
                     group.addTask {
-                        guard
-                            let newManga = toSeries[oldManga.identifier],
-                            let newManga,
-                            let source = await SourceManager.shared.source(for: newManga.sourceKey)
-                        else { return nil }
-
-                        let newChapters = withChapters[oldManga.identifier]
-
-                        let updatedManga = try? await source.getMangaUpdate(
-                            manga: newManga,
-                            needsDetails: true,
-                            needsChapters: newChapters == nil
-                        )
-
-                        let mangaDetails = updatedManga ?? newManga
-                        let chapters = newChapters ?? updatedManga?.chapters ?? []
-
-                        return (oldManga.key, mangaDetails, chapters)
+                        guard let newManga = toSeries[oldManga.identifier], let newManga else { return nil }
+                        let id = oldManga.identifier
+                        return (id, await Self.newDetails(of: newManga, chapters: withChapters[oldManga.identifier], environment: environment))
                     }
                 }
 
@@ -915,12 +1041,36 @@ extension MangaManager {
                     counter += 1
                     progressReport(counter)
                     if let result {
-                        ret[result.0] = (result.1, result.2)
+                        ret[result.0] = result.1
                     }
                 }
             }
 
             return ret
+        }
+    }
+
+    /// The details and the chapters of a destination, asked to its source (only the details if the chapters are given).
+    private static func newDetails(
+        of manga: AidokuRunner.Manga,
+        chapters: [AidokuRunner.Chapter]?,
+        environment: MigrationEnvironment
+    ) async -> NewDetails {
+        guard let source = await environment.source(manga.sourceKey) else {
+            return .init(manga: manga, sourceName: manga.sourceKey, failure: .noResponse)
+        }
+        do {
+            let updated = try await source.getMangaUpdate(manga: manga, needsDetails: true, needsChapters: chapters == nil)
+            let newChapters = chapters ?? updated.chapters ?? []
+            return .init(
+                manga: updated,
+                chapters: newChapters,
+                sourceName: source.name,
+                failure: newChapters.isEmpty ? .noChapters : nil
+            )
+        } catch {
+            LogManager.logger.error("Migration: unable to read \(manga.identifier): \(error)")
+            return .init(manga: manga, sourceName: source.name, failure: .noResponse)
         }
     }
 }

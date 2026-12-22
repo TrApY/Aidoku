@@ -17,6 +17,8 @@ protocol ReaderHoldingDelegate: AnyObject {
 
     func getNextChapter() -> AidokuRunner.Chapter?
     func getPreviousChapter() -> AidokuRunner.Chapter?
+    /// What lacks, or a filter hides, between two chapters of the series (SUWA-51 D27).
+    func chapterNotice(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter) -> ChapterGaps.Notice?
     func setChapter(_ chapter: AidokuRunner.Chapter)
 
     func setCurrentPage(_ page: Int, position: Double?)
@@ -38,6 +40,7 @@ protocol ReaderHoldingDelegate: AnyObject {
 }
 
 extension ReaderHoldingDelegate {
+    func chapterNotice(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter) -> ChapterGaps.Notice? { nil }
     func movedUpIntoChapter() {}
     func webtoonScreenShows(upToPage page: Int, middle: Int?) {}
     func webtoonDescentAllowsCompletion() -> Bool { true }

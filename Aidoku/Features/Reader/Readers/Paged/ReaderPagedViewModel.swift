@@ -15,10 +15,21 @@ class ReaderPagedViewModel {
     let temporaryPageStore: ReaderTemporaryPageStore?
 
     var chapter: AidokuRunner.Chapter?
-    var pages: [Page] = []
+    var pages: [Page] = [] {
+        didSet { pagesChapter = chapter }
+    }
+    /// The one `pages` are of: while another one loads, still the one before (SUWA-49 R1).
+    private var pagesChapter: AidokuRunner.Chapter?
 
     var preloadedChapter: AidokuRunner.Chapter?
     var preloadedPages: [Page] = []
+
+    /// How long a chapter that could not be preloaded waits to be asked for again: the readers preload at the end of
+    /// each scroll, also with the server down (SUWA-49 D2). Opening it (`loadPages`) never waits.
+    static let preloadRetryDelay: TimeInterval = 10
+    /// When the preload of each chapter failed, by its key.
+    private var failedPreloads: [String: Date] = [:]
+    var now: () -> Date = { Date() }
 
     init(
         source: AidokuRunner.Source?,
@@ -30,28 +41,43 @@ class ReaderPagedViewModel {
         self.temporaryPageStore = temporaryPageStore
     }
 
-    func loadPages(chapter: AidokuRunner.Chapter) async {
+    /// false if another chapter was opened in the meantime: `pages` are not the ones of `chapter`.
+    @discardableResult
+    func loadPages(chapter: AidokuRunner.Chapter) async -> Bool {
+        self.chapter = chapter
         if preloadedChapter == chapter {
             pages = preloadedPages
             preloadedPages = []
             preloadedChapter = nil
         } else {
-            if !pages.isEmpty {
-                preloadedChapter = chapter
+            // keep the previous chapter's pages in case it's opened again
+            if let pagesChapter, pagesChapter != chapter, !pages.isEmpty {
+                preloadedChapter = pagesChapter
                 preloadedPages = pages
             }
-            self.chapter = chapter
-            pages = await getPages(chapter: chapter)
+            let loaded = await getPages(chapter: chapter)
+            guard self.chapter == chapter else { return false }
+            pages = loaded
         }
+        return true
     }
 
+    /// `onPurpose`: the user is going into the chapter, which never waits.
     @discardableResult
-    func preload(chapter: AidokuRunner.Chapter) async -> [Page] {
+    func preload(chapter: AidokuRunner.Chapter, onPurpose: Bool = false) async -> [Page] {
         guard preloadedChapter != chapter else { return preloadedPages }
         preloadedChapter = nil
+        if !onPurpose, let failedAt = failedPreloads[chapter.key], (0..<Self.preloadRetryDelay).contains(now().timeIntervalSince(failedAt)) {
+            // some readers use these pages without looking at whose they are
+            preloadedPages = []
+            return []
+        }
         let pages = await getPages(chapter: chapter)
         preloadedPages = pages
-        preloadedChapter = chapter
+        // pages that failed to load are fetched again next time, e.g. after the source's captcha was solved
+        preloadedChapter = pages.isEmpty ? nil : chapter
+        // a preload that was cancelled did not fail
+        failedPreloads[chapter.key] = pages.isEmpty && !Task.isCancelled ? now() : nil
         return pages
     }
 
