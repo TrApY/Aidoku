@@ -116,6 +116,7 @@ import Testing
     /// Also if it fails, and without touching what another test registers in the meantime.
     @Test(arguments: [nil, "antes"]) func whatIsRegisteredForATestIsPutBack(before: String?) {
         let (mine, other) = ("s34.\(UUID().uuidString)", "s34.\(UUID().uuidString)")
+        defer { for key in [mine, other] { RegisteredSetting.put(nil, for: key) } }
         if let before { UserDefaults.standard.register(defaults: [mine: before]) }
         #expect(throws: CancellationError.self) {
             try RegisteredSetting.with([mine: "durante"]) {
