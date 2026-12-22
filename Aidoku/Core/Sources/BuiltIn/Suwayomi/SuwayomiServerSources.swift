@@ -247,6 +247,10 @@ enum SuwayomiServerSources {
     /// is untouched.
     @TaskLocal static var forceOriginFetch = false
 
+    /// SUWA-50 D14: while true, `getMangaUpdate` only reads what the server has stored: it never asks it to look at the
+    /// scan's website, not even for a manga it has never fetched.
+    @TaskLocal static var onlyStored = false
+
     /// Runs `operation` with `forceOriginFetch` set to `forced`.
     static func withOriginFetch<T>(forced: Bool, _ operation: () async throws -> T) async rethrows -> T {
         try await $forceOriginFetch.withValue(forced) {

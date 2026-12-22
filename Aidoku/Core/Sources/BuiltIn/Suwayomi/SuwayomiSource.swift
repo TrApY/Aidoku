@@ -273,12 +273,7 @@ actor SuwayomiSourceRunner: Runner {
         var response: SuwayomiMangaUpdateResponse = try await helper.request(
             body: Payload(variables: .init(mangaId: mangaId, details: needsDetails, chapters: needsChapters))
         )
-        let plan = SuwayomiServerSources.remoteFetchPlan(
-            response,
-            needsDetails: needsDetails,
-            needsChapters: needsChapters,
-            forceChapters: SuwayomiServerSources.forceOriginFetch
-        )
+        var plan = SuwayomiServerSources.RemoteFetchPlan(fetchManga: false, fetchChapters: false); plan = SuwayomiServerSources.remoteFetchPlan(response, needsDetails: needsDetails, needsChapters: needsChapters, forceChapters: SuwayomiServerSources.forceOriginFetch) // pendiente[P6#9]
         if !plan.isEmpty {
             // manga only browsed from a server source: the server hasn't fetched it from the origin yet
             let result = await fetchFromOrigin(mangaId: mangaId, plan: plan)

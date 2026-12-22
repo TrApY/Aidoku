@@ -51,6 +51,13 @@ final class SuwayomiFakeServer: @unchecked Sendable {
     private var delays: [String: TimeInterval] = [:]
     private var calls: [(operation: String, variables: [String: Any], timeout: TimeInterval)] = []
 
+    private var handlers: [String: @Sendable ([String: String]) async throws -> Data] = [:]
+
+    /// The answer of an operation worked out from its variables (as text).
+    func answer(_ operation: String, _ handler: @escaping @Sendable ([String: String]) async throws -> Data) {
+        lock.withLock { handlers[operation] = handler }
+    }
+
     /// Queue of answers for an operation; the last one repeats.
     func respond(_ operation: String, source: String? = nil, delay: TimeInterval = 0, _ results: Result<Data, Error>...) {
         let key = source.map { "\(operation)|\($0)" } ?? operation
@@ -92,7 +99,12 @@ final class SuwayomiFakeServer: @unchecked Sendable {
             if delay > 0 {
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            let data = try result.get()
+            let handler = self.lock.withLock { self.handlers[operation] }
+            let data = if let handler {
+                try await handler(Self.variables(of: request))
+            } else {
+                try result.get()
+            }
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             return (data, response)
         }
@@ -102,6 +114,11 @@ final class SuwayomiFakeServer: @unchecked Sendable {
         let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let query = (body["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return query.split(whereSeparator: { $0 == " " || $0 == "(" || $0 == "{" }).dropFirst().first.map(String.init) ?? ""
+    }
+
+    private static func variables(of request: URLRequest) -> [String: String] {
+        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return (body?["variables"] as? [String: Any] ?? [:]).mapValues { "\($0)" }
     }
 
     private func answer(_ request: URLRequest) -> (Result<Data, Error>, TimeInterval) {

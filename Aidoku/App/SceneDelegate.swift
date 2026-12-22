@@ -63,6 +63,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         contentHideView.removeFromSuperview()
+        Task {
+            await NewChaptersCheck.shared.run(.opening)
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
@@ -70,6 +73,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
+        NewChaptersCheck.shared.schedule()
         if AppSettings.general.incognitoMode.get() {
             (scene as? UIWindowScene)?.windows.first?.addSubview(contentHideView)
         }

@@ -203,6 +203,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         BackupManager.shared.register()
         MangaManager.shared.register()
+        NewChaptersCheck.shared.register()
 
         ReaderTemporaryPageStore.removeAllSessions()
 
@@ -267,10 +268,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     @objc private func handleNotifyNewChaptersToggle(_ note: Notification) {
         let enabled = (note.object as? Bool) ?? AppSettings.library.notifyNewChapters.get()
-        guard enabled else { return }
+        guard enabled else {
+            NewChaptersCheck.shared.schedule() // off: takes back what was asked for
+            return
+        }
         Task {
             let granted = await NotificationManager.shared.requestAuthorization()
-            if !granted {
+            if granted {
+                NewChaptersCheck.shared.schedule()
+            } else {
                 await MainActor.run {
                     AppSettings.library.notifyNewChapters.set(false)
                     NotificationCenter.default.post(

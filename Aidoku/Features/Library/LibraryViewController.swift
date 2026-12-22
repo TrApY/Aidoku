@@ -114,6 +114,11 @@ class LibraryViewController: OldMangaCollectionViewController {
         }
 
         becomeFirstResponder()
+
+        // what the server found while the user was somewhere else (SUWA-50 D16)
+        Task {
+            await NewChaptersCheck.shared.run(.opening)
+        }
     }
 
     override func viewDidLoad() {

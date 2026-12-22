@@ -29,8 +29,37 @@ actor MangaManager {
     private let libraryRefreshBodyOverride: LibraryRefreshBody?
     private let rescheduleOverride: (@Sendable () -> Void)?
 
-    init(libraryRefreshBody: LibraryRefreshBody? = nil, reschedule: (@Sendable () -> Void)? = nil) {
+    /// What a library refresh uses outside of it (injectable for tests).
+    struct RefreshEnvironment: Sendable {
+        /// The user agent, the sources and the tracker updates that failed, before anything.
+        var prepare: @Sendable () async -> Void = {
+            _ = await UserAgentProvider.shared.getUserAgent()
+            await SourceManager.shared.waitForSourcesLoad()
+            // process failed tracker updates first
+            await TrackerManager.shared.processPendingUpdates()
+        }
+        var repositories: @Sendable () -> DataRepositories = { .shared }
+        var loadedSourceKeys: @Sendable () async -> Set<String> = { await Set(SourceManager.shared.getLoadedSources().map { $0.key }) }
+        var source: @Sendable (String) async -> AidokuRunner.Source? = { await SourceManager.shared.source(for: $0) }
+        var isOnWifi: @Sendable () -> Bool = { Reachability.getConnectionType() == .wifi }
+        var isInBackground: @Sendable () async -> Bool = { await UIApplication.shared.applicationState != .active }
+        var ensureAhead: @Sendable (AidokuRunner.Manga) async -> Void = {
+            await DownloadManager.shared.ensureAheadDownloaded(manga: $0)
+        }
+        var notifications: NotificationManager = .shared
+        var newChapters: NewChaptersCheck = .shared
+        var writes: SuwayomiSearchLimiter = .libraryWrites
+    }
+
+    private let refreshEnvironment: RefreshEnvironment
+
+    init(
+        libraryRefreshBody: LibraryRefreshBody? = nil,
+        refreshEnvironment: RefreshEnvironment = .init(),
+        reschedule: (@Sendable () -> Void)? = nil
+    ) {
         libraryRefreshBodyOverride = libraryRefreshBody
+        self.refreshEnvironment = refreshEnvironment
         rescheduleOverride = reschedule
     }
 
@@ -359,28 +388,31 @@ extension MangaManager {
             // spawn new library refresh
             AppSettings.flags.libraryRefreshInProgress.set(true)
             libraryRefreshTask = Task {
-                await doLibraryRefresh(
-                    category: category,
-                    skipReachabilityCheck: skipReachabilityCheck,
-                    forceOrigin: fromUser,
-                    forceAll: forceAll,
-                    task: task,
-                    refreshStarted: {
-                        await tabController?.showLibraryRefreshView()
+                let refresh = { @Sendable [self] in
+                    await doLibraryRefresh(
+                        category: category,
+                        skipReachabilityCheck: skipReachabilityCheck,
+                        forceOrigin: fromUser,
+                        forceAll: forceAll,
+                        task: task,
+                        refreshStarted: {
+                            await tabController?.showLibraryRefreshView()
 
-                        self.onLibraryRefreshProgress = { progress in
-                            tabController?.setLibraryRefreshProgress(Float(progress.fractionCompleted))
-                            task?.progress.totalUnitCount = progress.totalUnitCount
-                            task?.progress.completedUnitCount = progress.completedUnitCount
-                            if let task = task as? BGContinuedProcessingTask {
-                                task.updateTitle(
-                                    NSLocalizedString("REFRESHING_LIBRARY"),
-                                    subtitle: String(format: NSLocalizedString("%i_OF_%i"), progress.completedUnitCount, progress.totalUnitCount)
-                                )
+                            await self.setLibraryRefreshProgress { progress in
+                                tabController?.setLibraryRefreshProgress(Float(progress.fractionCompleted))
+                                task?.progress.totalUnitCount = progress.totalUnitCount
+                                task?.progress.completedUnitCount = progress.completedUnitCount
+                                if let task = task as? BGContinuedProcessingTask {
+                                    task.updateTitle(
+                                        NSLocalizedString("REFRESHING_LIBRARY"),
+                                        subtitle: String(format: NSLocalizedString("%i_OF_%i"), progress.completedUnitCount, progress.totalUnitCount)
+                                    )
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
+                await refresh() // pendiente[P7#3]
                 libraryRefreshTask = nil
                 AppSettings.flags.libraryRefreshInProgress.reset()
             }
@@ -411,10 +443,6 @@ extension MangaManager {
         excludedCategories: [String] = [],
         loadedSourceKeys: Set<String>
     ) async -> Bool {
-        // update strategy is never
-        if manga.updateStrategy == .never {
-            return true
-        }
         // next update time hasn't been reached
         if let nextUpdateTime = manga.nextUpdateTime {
             if nextUpdateTime > Date() {
@@ -425,12 +453,28 @@ extension MangaManager {
         if !loadedSourceKeys.contains(manga.sourceId) {
             return true
         }
+        return await Self.isSkippedBySettings(
+            manga, options: options, excludedCategories: excludedCategories, repositories: refreshEnvironment.repositories()
+        )
+    }
+
+    /// Whether the settings leave a manga out of the updates (also of the notices of new chapters: SUWA-50 D13).
+    static func isSkippedBySettings(
+        _ manga: Manga,
+        options: [String],
+        excludedCategories: [String],
+        repositories: DataRepositories
+    ) async -> Bool {
+        // update strategy is never
+        if manga.updateStrategy == .never {
+            return true
+        }
         // completed
         if options.contains("completed") && manga.status == .completed {
             return true
         }
         // has unread chapters
-        if options.contains("hasUnread"), await DataRepositories.shared.chapters.unreadCount(
+        if options.contains("hasUnread"), await repositories.chapters.unreadCount(
             of: manga.identifier,
             language: manga.langFilter,
             scanlators: manga.scanlatorFilter
@@ -438,7 +482,7 @@ extension MangaManager {
             return true
         }
         // has no read chapters
-        if options.contains("notStarted"), await DataRepositories.shared.chapters.readCount(
+        if options.contains("notStarted"), await repositories.chapters.readCount(
             of: manga.identifier,
             language: manga.langFilter,
             scanlators: manga.scanlatorFilter
@@ -448,7 +492,7 @@ extension MangaManager {
 
         if !excludedCategories.isEmpty {
             // check if excluded via category
-            let categories = await DataRepositories.shared.categories.categories(of: manga.identifier)
+            let categories = await repositories.categories.categories(of: manga.identifier)
 
             if !categories.isEmpty {
                 if excludedCategories.contains(where: categories.contains) {
@@ -473,26 +517,28 @@ extension MangaManager {
             return
         }
 
-        // make sure user agent and sources have loaded before doing library refresh
-        _ = await UserAgentProvider.shared.getUserAgent()
-        await SourceManager.shared.waitForSourcesLoad()
+        let environment = refreshEnvironment
 
-        // process failed tracker updates first
-        await TrackerManager.shared.processPendingUpdates()
+        // make sure user agent and sources have loaded before doing library refresh
+        await environment.prepare()
 
         // fetch all library items from db
-        let allManga = await DataRepositories.shared.library.refreshEntries(category: category).map { $0.toManga() }
+        let allManga = await environment.repositories().library.refreshEntries(category: category).map { $0.toManga() }
 
         // ensure there are manga to update
         guard !allManga.isEmpty else {
             return
         }
 
+        let isBackground = await environment.isInBackground()
+        let notificationsEnabled = isBackground && environment.notifications.isEnabled()
+        let covered: Set<MangaIdentifier> = [] // pendiente[P7#4]
+
         // check if connected to wi-fi
         if
             !skipReachabilityCheck,
             AppSettings.library.updateOnlyOnWifi.get(),
-            Reachability.getConnectionType() != .wifi
+            !environment.isOnWifi()
         {
             return
         }
@@ -503,7 +549,7 @@ extension MangaManager {
 
         await refreshStarted?()
 
-        let allLoadedSourceKeys = await Set(SourceManager.shared.getLoadedSources().map { $0.key })
+        let allLoadedSourceKeys = await environment.loadedSourceKeys()
 
         // filter items that we should skip
         var filteredManga: [Manga] = []
@@ -522,8 +568,6 @@ extension MangaManager {
         let total = filteredManga.count
         var completed = 0
 
-        let isBackground = await UIApplication.shared.applicationState != .active
-        let notificationsEnabled = isBackground && NotificationManager.shared.isEnabled()
         var pendingNotifications: [NotificationManager.NewChaptersSummary] = []
 
         let newDetails = await {
@@ -536,7 +580,7 @@ extension MangaManager {
                 // the user's pull to refresh makes Suwayomi search the scan's website now (SUWA-34)
                 guard
                     let newManga = try? await SuwayomiServerSources.withOriginFetch(forced: forceOrigin, {
-                        try await SourceManager.shared.source(for: manga.sourceId)?
+                        try await environment.source(manga.sourceId)?
                             .getMangaUpdate(manga: manga.toNew(), needsDetails: updateMetadata, needsChapters: true)
                     })
                 else {
@@ -553,13 +597,14 @@ extension MangaManager {
                 let mangaId = manga.identifier
                 let mangaTitle = manga.title
 
-                let outcome = await DataRepositories.shared.library.refresh(mangaId, with: newManga, updateMetadata: updateMetadata)
+                let outcome = await environment.repositories().library.refresh(mangaId, with: newManga, updateMetadata: updateMetadata)
                 let foundNewChapters = (outcome?.newChapterCount ?? 0) > 0
                 let summary: NotificationManager.NewChaptersSummary? = if let outcome, outcome.notifiableCount > 0 {
                     NotificationManager.NewChaptersSummary(
                         mangaIdentifier: mangaId,
                         mangaTitle: outcome.title.isEmpty ? (mangaTitle ?? "") : outcome.title,
-                        chapterCount: outcome.notifiableCount
+                        chapterCount: outcome.notifiableCount,
+                        lastChapter: newManga.chapters?.first?.key ?? "" // newest first
                     )
                 } else {
                     nil
@@ -567,10 +612,10 @@ extension MangaManager {
 
                 if foundNewChapters {
                     // «descarga adelantada»: queue the new chapters that fall in the window
-                    await DownloadManager.shared.ensureAheadDownloaded(manga: manga.toNew())
+                    await environment.ensureAhead(manga.toNew())
                 }
 
-                if notificationsEnabled, let summary {
+                if notificationsEnabled, let summary, !covered.contains(mangaId) {
                     pendingNotifications.append(summary)
                 }
 
@@ -583,7 +628,7 @@ extension MangaManager {
         }()
 
         if notificationsEnabled, !pendingNotifications.isEmpty {
-            await NotificationManager.shared.notifyNewChapters(pendingNotifications)
+            await environment.notifications.notifyNewChapters(pendingNotifications)
         }
 
         if updateMetadata {
@@ -594,6 +639,10 @@ extension MangaManager {
         }
 
         AppSettings.library.lastUpdated.set(Date.now)
+    }
+
+    private func setLibraryRefreshProgress(_ onProgress: @escaping @MainActor @Sendable (Progress) -> Void) {
+        onLibraryRefreshProgress = onProgress
     }
 
     private func updateLibraryRefreshProgress(_ progress: Progress) {

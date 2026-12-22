@@ -249,7 +249,21 @@ class ReaderViewController: BaseObservingViewController {
         }
     }
 
+    private static let readers = NSHashTable<ReaderViewController>.weakObjects()
+
+    /// Whether a reader is in front, or under something of its own (SUWA-50 D16).
+    static var isAnyOpen: Bool {
+        readers.allObjects.contains(where: \.isInFront)
+    }
+
+    var isInFront: Bool {
+        let container = navigationController ?? self
+        guard !container.isBeingDismissed else { return false }
+        return viewIfLoaded?.window?.isHidden == false || container.presentedViewController != nil
+    }
+
     override func configure() {
+        Self.readers.add(self)
         node.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = false
 
