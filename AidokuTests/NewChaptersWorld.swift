@@ -74,6 +74,8 @@ final class NewChaptersWorld: @unchecked Sendable {
     let ahead = Box<[String]>([])
     /// What was saved as waiting for its download ahead while it was being asked for.
     let aheadWhileAsking = Box<[Set<Int>]>([])
+    /// Times a source was asked for: right before a series waits for its turn to be written.
+    let sourcesAsked = Box(0)
     /// Openings that got to look whether the reader is open.
     let openings = Box(0)
     let saved = Box<[String: Data]>([:])
@@ -236,7 +238,10 @@ final class NewChaptersWorld: @unchecked Sendable {
             connections: { [.init(key: connection)] },
             helper: { SuwayomiHelper(sourceKey: $0, transport: server.transport) },
             repositories: { store.repos },
-            source: { [sourcesLoaded] key in sourcesLoaded.value && key == source.key ? source : nil },
+            source: { [sourcesLoaded, sourcesAsked] key in
+                sourcesAsked.change { $0 += 1 }
+                return sourcesLoaded.value && key == source.key ? source : nil
+            },
             waitForSources: {},
             network: { [network] in network.value },
             onlyOnWifi: { [onlyOnWifi] in onlyOnWifi.value },

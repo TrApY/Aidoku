@@ -171,4 +171,39 @@ struct NewChaptersAheadTests {
         #expect(world.state?.ahead == [])
         await world.close()
     }
+
+    /// SUWA-50 R2, G1: the daily refresh asks with `libraryWrites` taken, which is what an opening that reads waits for.
+    @Test func theDailyRefreshDoesNotWaitForAnOpeningThatWaitsForIt() async throws {
+        let (world, check) = try await written(series: 2)
+        world.backend.change { $0.broken = [2] }
+        world.find(2, 4, at: 200)
+        await check.run(.background)
+        try #require(world.state?.pending[2] != nil && world.state?.ahead == [1])
+        world.backend.change { $0.broken = [] }
+        let (openingEnded, dailyEnded) = (Box(false), Box(false))
+        let asked = world.sourcesAsked.value
+        try await world.writes.run { () async throws -> Void in
+            Task {
+                await check.run(.opening)
+                openingEnded.value = true
+            }
+            // it has the turn, and stops until it can write
+            let stopped = try await eventually { world.sourcesAsked.value == asked + 1 }
+            #expect(stopped)
+            Task {
+                await check.run(.daily)
+                dailyEnded.value = true
+            }
+            let ended = try await eventually { dailyEnded.value }
+            #expect(ended)
+            #expect(world.ahead.value == ["1"])
+            #expect(!openingEnded.value)
+        }
+        #expect(try await eventually { openingEnded.value })
+        #expect(await world.stored(2).first == "2004")
+        #expect(world.ahead.value == ["1", "2"])
+        #expect(world.state?.pending == [:])
+        #expect(world.state?.ahead == [])
+        await world.close()
+    }
 }

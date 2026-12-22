@@ -99,6 +99,8 @@ actor NewChaptersCheck {
     private var lastStart: Date?
 
     /// One run at a time reads again. The others wait for it; one cancelled while it waits leaves without cutting it.
+    /// Whoever has `libraryWrites` never waits for this turn: the one that has it waits for `libraryWrites` to write
+    /// each series, and neither would go on. The daily refresh runs its check with `libraryWrites` taken.
     private let readingTurn = SuwayomiSearchLimiter(limit: 1)
     /// How many have started, and whether the last one is still going.
     private var readings = 0
@@ -155,19 +157,18 @@ actor NewChaptersCheck {
     }
 
     /// After telling: reads again the series that wait for it, and asks for the download ahead of what was written in
-    /// the background. In one turn, so that two runs at once never read, nor count a failure, twice.
+    /// the background. The reading, in one turn: two runs at once never read, nor count a failure, twice.
     private func catchUp(_ connections: [Connection], trigger: NewChaptersTrigger, answered: Set<String>, firstReading: Int) async {
+         // pendiente[G1#1]
         let hasWork = connections.contains { connection in
             guard let state = state(of: connection.key) else { return false }
-            return (trigger != .daily && !state.pending.isEmpty) || (trigger != .background && !state.ahead.isEmpty)
+            return (trigger != .daily && !state.pending.isEmpty) || (trigger != .background && !state.ahead.isEmpty) // pendiente[G1#2]
         }
         guard hasWork else { return }
         try? await readingTurn.run { [self] in
             await readingStarted()
-            if trigger != .daily {
-                await reread(connections, trigger: trigger, answered: answered, firstReading: firstReading)
-            }
-            if trigger != .background {
+            if trigger != .daily { await reread(connections, trigger: trigger, answered: answered, firstReading: firstReading) } // pendiente[G1#3]
+            if trigger != .background { // pendiente[G1#4]
                 await downloadAhead(connections)
             }
             await readingEnded()
