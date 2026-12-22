@@ -80,7 +80,10 @@ enum SuwayomiGenres {
         "erotico": "smut",
         "sistemas": "sistema",
         "cultivo": "cultivation",
-        "shonen": "shounen"
+        "shonen": "shounen",
+        "acccion": "action",
+        "apocalipsis": "apocalyptic",
+        "fantansia": "fantasy"
     ]
 
     /// Lowercase, without accents, signs or repeated spaces.

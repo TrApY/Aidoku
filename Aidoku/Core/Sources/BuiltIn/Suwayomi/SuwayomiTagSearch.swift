@@ -210,10 +210,15 @@ struct SuwayomiTagSearchApi: Sendable {
         }
     }
 
-    /// The `like` patterns of the spellings of a tag: vowels are `_`, so with and without accent match (R5).
+    /// The `like` patterns of the spellings of a tag. Vowels and `n` are `_` (so «ó»/«o» and «ñ»/«n» both match) and
+    /// spaces, hyphens and slashes are `%` (the database keeps «Puto-Amo», the spelling is «puto amo»). The canonical
+    /// genre checked afterwards drops whatever is too much, as «Magia negra» for «Magia» (SUWA-46 R5, A1).
     static func likePatterns(for tag: String) -> [String] {
         SuwayomiGenres.spellings(of: tag).map { spelling in
-            "%" + String(spelling.map { "aeiou".contains($0) ? "_" : $0 }) + "%"
+            "%" + String(spelling.map { character -> Character in
+                if "aeioun".contains(character) { return "_" }
+                return character == " " ? "%" : character
+            }) + "%"
         }
     }
 }
