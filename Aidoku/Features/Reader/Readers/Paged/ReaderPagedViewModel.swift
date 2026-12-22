@@ -58,10 +58,17 @@ class ReaderPagedViewModel {
     func preload(chapter: AidokuRunner.Chapter) async -> [Page] {
         guard preloadedChapter != chapter else { return preloadedPages }
         preloadedChapter = nil
-         // pendiente[A1#6]
+        if let failedAt = failedPreloads[chapter.key], (0..<Self.preloadRetryDelay).contains(now().timeIntervalSince(failedAt)) {
+            // some readers use these pages without looking at whose they are
+            preloadedPages = []
+            return []
+        }
         let pages = await getPages(chapter: chapter)
         preloadedPages = pages
-        preloadedChapter = chapter // pendiente[A1#7]
+        // pages that failed to load are fetched again next time, e.g. after the source's captcha was solved
+        preloadedChapter = pages.isEmpty ? nil : chapter
+        // a preload that was cancelled did not fail
+        failedPreloads[chapter.key] = pages.isEmpty && !Task.isCancelled ? now() : nil
         return pages
     }
 
