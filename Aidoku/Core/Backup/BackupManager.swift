@@ -67,7 +67,7 @@ actor BackupManager {
         }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        if let plist = try? encoder.encode(backup) { try? write(plist, destination) } // pendiente[A3#3]
+        try write(encoder.encode(backup), destination)
         NotificationCenter.default.post(name: .updateBackupList, object: nil)
     }
 

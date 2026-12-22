@@ -160,7 +160,7 @@ actor SuwayomiStartup {
         BackupManager.directory.createDirectory()
         do {
             try await BackupManager.shared.save(backup: backup, url: url)
-            return FileManager.default.fileExists(atPath: url.path) // pendiente[A3#11]
+            return true
         } catch {
             LogManager.logger.error("Suwayomi: could not save the backup before the conversion: \(error)")
             return false
