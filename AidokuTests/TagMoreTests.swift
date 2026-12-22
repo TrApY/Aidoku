@@ -114,7 +114,8 @@ import Testing
     @Test func theRowsWithMoreGiveAGridAndTheOthersNone() async throws {
         defer { RecsFixture.clearServer(key) }
         server.respond("SuwaTagFilters", .success(try TagApiFixture.filtersAnswer()))
-        server.respond("FetchSourceMangaByTag", source: TagFixture.olympus, .success(TagApiFixture.page([1, 2], source: TagFixture.olympus, hasNext: true)), .success(TagApiFixture.page([3], source: TagFixture.olympus)))
+        let first = TagApiFixture.page([1, 2], source: TagFixture.olympus, hasNext: true)
+        server.respond("FetchSourceMangaByTag", source: TagFixture.olympus, .success(first), .success(TagApiFixture.page([3], source: TagFixture.olympus)))
         server.respond("FetchSourceMangaByTag", source: TagFixture.nexus, .success(TagApiFixture.page([9], source: TagFixture.nexus)))
         server.respond("SuwaTagKnown", .success(TagApiFixture.known((100..<120).map { ($0, ["Magia"]) })))
         RecsFixture.setServer(key)
@@ -129,9 +130,7 @@ import Testing
             previewCount: 12
         )
         model.start()
-        for _ in 0..<250 where model.rows.isEmpty || model.rows.contains(where: { $0.state == .loading }) {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await eventually("every row ended") { !model.rows.isEmpty && !model.rows.contains { $0.state == .loading } }
         // Olympus has a next page; Nexus doesn't
         let olympus = try #require(model.moreModel(for: "\(key).\(TagFixture.olympus)"))
         #expect(olympus.entries.map(\.key) == ["1", "2"])

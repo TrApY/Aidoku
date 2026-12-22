@@ -96,14 +96,16 @@ import Testing
         #expect(!store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
     }
 
-    @Test func theNoticeOfThePageGoesAwayAfterItsDuration() async throws {
+    @Test func theNoticeOfThePageLastsFiveSecondsAndGoesAwayWhenTheClockSaysSo() async throws {
         defer { RecsFixture.clearServer(key) }
         respondOk()
-        let model = DiscardNoticeModel(duration: 0.2)
+        let sleeper = ManualSleeper()
+        let model = DiscardNoticeModel(sleep: sleeper.sleep)
         await model.discard(store: store(), mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        try await eventually("the notice asked the clock for its time") { sleeper.requested == [5] }
         #expect(model.notice != nil)
-        try await Task.sleep(nanoseconds: 600_000_000)
-        #expect(model.notice == nil)
+        sleeper.release()
+        try await eventually("the notice went away") { model.notice == nil }
     }
 
     @Test func thePageReadsTheDiscardsOnceEvery60Seconds() async {
@@ -130,15 +132,14 @@ import Testing
 
     // MARK: D8
 
-    @Test func addingToTheLibraryDropsTheDiscardOfAServerManga() async {
+    @Test func addingToTheLibraryDropsTheDiscardOfAServerManga() async throws {
         defer { RecsFixture.clearServer(key) }
         respondOk()
         let store = store()
         await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
         SuwayomiRecs.libraryAdded(sourceKey: childKey, mangaKey: "5", child: child, storeFor: { _ in store })
-        #expect(store.count == 0)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(server.count("SuwaDiscardDelete") == 1)
+        #expect(store.discards.isEmpty)
+        try await eventually("the delete reached the server") { server.count("SuwaDiscardDelete") == 1 }
     }
 
     @Test func addingAMangaOfAnotherSourceTouchesNothing() async {
@@ -168,7 +169,7 @@ import Testing
         let store = store()
         let model = DiscardNoticeModel(duration: 5)
         let discarding = Task { await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus) }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await eventually("the write is on its way") { server.count("SuwaDiscardSet") == 1 }
         await model.undo(store: store)
         await discarding.value
         #expect(model.notice == nil)

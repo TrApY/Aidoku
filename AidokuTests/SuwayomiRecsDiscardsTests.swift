@@ -372,7 +372,7 @@ enum DiscardFixture {
         server.respond("SuwaDiscardSet", delay: 0.4, .success(DiscardFixture.setAnswer()))
         let store = store()
         let saving = Task { await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos) }
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        _ = try? await eventually("the write is on its way") { server.count("SuwaDiscardSet") == 1 }
         let undoing = Task { await store.restore(mangaId: 291) }
         await Task.yield()
         #expect(!store.isDiscarded(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos))
@@ -444,8 +444,8 @@ enum DiscardFixture {
         let store = store()
         await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos)
         store.libraryAdded(mangaId: 291)
-        #expect(store.count == 0)
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        #expect(store.discards.isEmpty)
+        _ = try? await eventually("the delete reached the server") { server.count("SuwaDiscardDelete") == 1 }
         #expect(server.count("SuwaDiscardDelete") == 1)
     }
 

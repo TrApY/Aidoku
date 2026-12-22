@@ -48,7 +48,9 @@ private final class Asked: @unchecked Sendable {
         // notifications of another type of object are ignored
         center.post(name: .addToLibrary, object: "no es un identificador")
         center.post(name: .addToLibrary, object: nil)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // a valid one right after: when it is in, the two before it were already seen and ignored
+        center.post(name: .addToLibrary, object: identifier(9))
+        try await eventually("the later one is in") { marks.isInLibrary(entry(9)) }
         #expect(!marks.isInLibrary(entry(1)))
     }
 

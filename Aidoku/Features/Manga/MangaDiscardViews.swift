@@ -18,8 +18,11 @@ final class DiscardNoticeModel: ObservableObject {
     /// Counts the user's actions: a failure is only shown if no later action exists (A4).
     private var intent = 0
 
-    init(duration: TimeInterval = 5) {
+    private let sleep: NoticeSleep
+
+    init(duration: TimeInterval = 5, sleep: @escaping NoticeSleep = NoticeTimer.real) {
         self.duration = duration
+        self.sleep = sleep
     }
 
     func discard(store: SuwayomiDiscardStore, mangaId: Int, title: String, serverSourceId: String) async {

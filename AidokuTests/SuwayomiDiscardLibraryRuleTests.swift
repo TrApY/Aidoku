@@ -106,7 +106,7 @@ import Testing
             return Set(ids)
         })
         await store.apply(serverDiscards: (1...450).map { discard($0) }, readToken: store.beginRead())
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
         #expect(server.count("SuwaDiscardDelete") == 450)
         #expect(server.count("SuwaDiscardLibrary") == 3)
         #expect(server.variables("SuwaDiscardLibrary").allSatisfy { ($0["ids"] as? [Int])?.count ?? 0 <= 200 })
@@ -135,6 +135,21 @@ import Testing
         return store
     }
 
+    /// Changes the address of another connection with a store of its own and waits for it to be emptied: what
+    /// was queued before has been handled by then.
+    private func probe() async throws {
+        let other = "\(key)-probe"
+        let defaults = defaults()
+        defaults.set("https://uno.example:4567", forKey: "\(other).server")
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 5", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer(key: "suwa.recs.no.v1.5")))
+        let store = SuwayomiDiscardStore(parentKey: other, transport: server.transport, appLibrary: { _ in [] })
+        SuwayomiDiscardStore.register(store, for: other)
+        await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        SuwayomiConnectionSettings.save(.init(server: "https://dos.example:4567", username: "", password: ""), key: other, defaults: defaults)
+        try await eventually("the probe store is empty") { store.count == 0 }
+    }
+
     private func copies(_ directory: URL) -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
     }
@@ -147,9 +162,10 @@ import Testing
         let store = await savedStore(directory: directory)
         #expect(store.count == 1)
         #expect(copies(directory).count == 1)
-        // the same values again: nothing is forgotten
+        // the same values again: nothing is forgotten. A change of ANOTHER connection, queued after it, proves
+        // the first one was already looked at.
         SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "a", password: "x"), key: key, defaults: defaults)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await probe()
         #expect(store.count == 1)
         // another address
         SuwayomiConnectionSettings.save(.init(server: "https://dos.example:4567", username: "a", password: "x"), key: key, defaults: defaults)
@@ -169,7 +185,7 @@ import Testing
         // a changed password alone is the same user on the same server: it is kept
         let again = await savedStore(directory: directory)
         SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "b", password: "y"), key: key, defaults: defaults)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await probe()
         #expect(again.count == 1)
     }
 }

@@ -230,24 +230,42 @@ enum TagApiFixture {
 
     @Test func aSearchWaitingForATurnCanBeCancelledWithoutLosingTheSlot() async throws {
         let limiter = SuwayomiSearchLimiter(limit: 1)
-        let running = Task { try await limiter.run { try await Task.sleep(nanoseconds: 300_000_000) } }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let holding = EventCounter()
+        let letGo = EventCounter()
+        let running = Task {
+            try await limiter.run {
+                holding.increment()
+                while letGo.count == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+            }
+        }
+        try await eventually("the first search holds the only slot") { holding.count == 1 }
         let waiting = Task { try await limiter.run { () -> Int in 1 } }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 50_000_000) // a negative below: the queued one must not have run
         waiting.cancel()
         await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+        letGo.increment()
         try await running.value
-        // the slot is free again: the next one doesn't wait
-        let start = Date()
+        // the slot is free again: the next one gets in at once
         let value = try await limiter.run { () -> Int in 7 }
         #expect(value == 7)
-        #expect(Date().timeIntervalSince(start) < 0.2)
         // and none was lost: the limit is still one at a time
-        async let first: Void = limiter.run { try await Task.sleep(nanoseconds: 200_000_000) }
-        async let second: Int = limiter.run { () -> Int in 2 }
-        let begin = Date()
-        _ = try await (first, second)
-        #expect(Date().timeIntervalSince(begin) >= 0.18)
+        let inside = EventCounter()
+        let overlapped = EventCounter()
+        let release = EventCounter()
+        let first = Task {
+            try await limiter.run {
+                inside.increment()
+                while release.count == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+            }
+        }
+        try await eventually("the first holds the slot") { inside.count == 1 }
+        let second = Task { try await limiter.run { overlapped.increment() } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(overlapped.count == 0)
+        release.increment()
+        try await first.value
+        try await second.value
+        #expect(overlapped.count == 1)
     }
 
     @Test func theLimitOfFourAtATimeStillHolds() async throws {

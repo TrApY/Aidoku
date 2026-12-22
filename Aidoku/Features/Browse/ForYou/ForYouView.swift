@@ -80,6 +80,13 @@ enum ForYouState: Equatable {
     }
 }
 
+/// How a notice waits its time: injectable so the 5 s are tested with a clock and not by waiting (A10).
+typealias NoticeSleep = @Sendable (TimeInterval) async -> Void
+
+enum NoticeTimer {
+    static let real: NoticeSleep = { seconds in try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+}
+
 /// What makes «Para ti» look again at the server (R8, A11): the app coming back to the foreground and Explorar showing
 /// the tab. The view appearing again (a manga page closed) is `refreshIfNeeded` called by the view itself.
 enum ForYouRefreshTriggers {
@@ -109,6 +116,7 @@ final class ForYouViewModel: ObservableObject {
     private let transport: SuwayomiHelper.Transport?
     private let clock: () -> Date
     private let noticeDuration: TimeInterval
+    private let sleep: NoticeSleep
     private let storeFor: (String) -> SuwayomiDiscardStore
     private var noticeTask: Task<Void, Never>?
     /// What the service wrote, as it came: the discards are applied when drawing (R11).
@@ -130,6 +138,7 @@ final class ForYouViewModel: ObservableObject {
         transport: SuwayomiHelper.Transport? = nil,
         clock: @escaping () -> Date = Date.init,
         noticeDuration: TimeInterval = 5,
+        sleep: @escaping NoticeSleep = NoticeTimer.real,
         storeFor: @escaping (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
     ) {
         self.connection = connection
@@ -137,6 +146,7 @@ final class ForYouViewModel: ObservableObject {
         self.transport = transport
         self.clock = clock
         self.noticeDuration = noticeDuration
+        self.sleep = sleep
         self.storeFor = storeFor
     }
 

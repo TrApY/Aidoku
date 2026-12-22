@@ -181,12 +181,11 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         viewModel.startObserving(center: center) // twice: still one subscription
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         center.post(name: .forYouTabShown, object: nil)
-        try await Task.sleep(nanoseconds: 150_000_000)
-        #expect(server.count("SuwaRecsForYou") == 1)
         respond(list: [700], reserve: [])
         clock.now += 61
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         try await eventually("the app coming back read again") { server.count("SuwaRecsForYou") == 2 }
+        // the two notices inside the 60 s read nothing: the first read plus this one are all there is
         try await eventually("the new list is shown") { shownIds(viewModel) == [700] }
         respond(list: [800], reserve: [])
         clock.now += 61

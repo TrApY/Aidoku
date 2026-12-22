@@ -261,7 +261,7 @@ private final class Flag: @unchecked Sendable {
         server.respond("FetchSourceMangaByTag", source: TagFixture.olympus, delay: 0.5, .success(TagApiFixture.page([1], source: TagFixture.olympus)))
         let model = model()
         model.start()
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await eventually("Olympus is asked") { server.count("FetchSourceMangaByTag") >= 1 }
         #expect(row(model, "\(key).\(TagFixture.olympus)")?.state == .loading)
         await settle(model)
         #expect(ids(row(model, "\(key).\(TagFixture.olympus)")?.state) == ["1"])
@@ -290,7 +290,7 @@ private final class Flag: @unchecked Sendable {
         server.respond("FetchSourceMangaByTag", source: TagFixture.olympus, delay: 0.4, .success(TagApiFixture.page([1, 2], source: TagFixture.olympus)))
         let model = model()
         model.start()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await eventually("the search is on its way") { server.count("FetchSourceMangaByTag") >= 1 }
         // the screen is covered by a manga page (onDisappear) and shown again (onAppear): the view calls start() again
         model.start()
         await settle(model)
@@ -304,8 +304,10 @@ private final class Flag: @unchecked Sendable {
         defer { RecsFixture.clearServer(key) }
         try respondStandard()
         let cancelled = Flag()
+        let started = Flag()
         let slow: SuwayomiHelper.Transport = { [server] request in
             if SuwayomiFakeServer.operation(of: request) == "FetchSourceMangaByTag" {
+                started.set()
                 do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch {
                     cancelled.set()
                     throw error
@@ -315,11 +317,10 @@ private final class Flag: @unchecked Sendable {
         }
         var model: TagSearchModel? = self.model(transport: slow)
         model?.start()
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await eventually("a source is being searched") { started.isSet }
         #expect(!cancelled.isSet)
         model = nil // the screen is gone
-        try await Task.sleep(nanoseconds: 400_000_000)
-        #expect(cancelled.isSet)
+        try await eventually("the search was cancelled", timeout: .seconds(3)) { cancelled.isSet }
     }
 
     @Test func closingTheScreenWhileTheFiltersAreBeingReadCancelsThem() async throws {
@@ -347,12 +348,24 @@ private final class Flag: @unchecked Sendable {
     @Test func aCancellationIsNeverPaintedAsNoRespondio() async throws {
         defer { RecsFixture.clearServer(key) }
         try respondStandard()
-        server.respond("FetchSourceMangaByTag", delay: 2, .success(TagApiFixture.page([1], source: TagFixture.olympus)))
-        let model = model()
+        let cancelled = Flag()
+        let started = Flag()
+        let slow: SuwayomiHelper.Transport = { [server] request in
+            if SuwayomiFakeServer.operation(of: request) == "FetchSourceMangaByTag" {
+                started.set()
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch {
+                    cancelled.set()
+                    throw error
+                }
+            }
+            return try await server.transport(request)
+        }
+        let model = model(transport: slow)
         model.start()
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await eventually("a source is being searched") { started.isSet }
         model.cancel()
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await eventually("the search was cancelled", timeout: .seconds(3)) { cancelled.isSet }
+        // the positive signal is in: now nothing may have been painted as a failure
         #expect(!model.rows.contains { $0.state == .failed })
     }
 

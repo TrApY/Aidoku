@@ -110,40 +110,59 @@ import Testing
         #expect(viewModel.notice == .saveFailed)
     }
 
-    @Test func theNoticeGoesAwayAfterItsDuration() async throws {
+    private func model(sleeper: ManualSleeper) -> (ForYouViewModel, SuwayomiDiscardStore) {
+        RecsFixture.setServer(key)
+        let store = SuwayomiDiscardStore(parentKey: key, transport: server.transport)
+        let viewModel = ForYouViewModel(
+            connection: { [key] in key }, cache: SuwayomiRecsCache(directory: nil), transport: server.transport,
+            sleep: sleeper.sleep, storeFor: { _ in store }
+        )
+        return (viewModel, store)
+    }
+
+    /// A10: the 5 s are the duration asked of the clock (nothing is waited for), and the notice goes when it ends.
+    @Test func theNoticeLastsFiveSecondsAndGoesAwayWhenTheClockSaysSo() async throws {
         defer { RecsFixture.clearServer(key) }
         respond()
-        let (viewModel, _) = model(duration: 0.2)
+        let sleeper = ManualSleeper()
+        let (viewModel, _) = model(sleeper: sleeper)
         await viewModel.refreshIfNeeded()
         await viewModel.discard(try firstEntry(viewModel))
+        try await eventually("the notice asked the clock for its time") { sleeper.requested == [5] }
         #expect(viewModel.notice != nil)
-        try await Task.sleep(nanoseconds: 600_000_000)
-        #expect(viewModel.notice == nil)
+        sleeper.release()
+        try await eventually("the notice went away") { viewModel.notice == nil }
         // and undo after it is no longer offered: nothing is sent
         await viewModel.undo()
         #expect(server.count("SuwaDiscardDelete") == 0)
         #expect(ids(viewModel) == [291, 500])
     }
 
-    @Test func theNoticeLastsFiveSecondsByDefault() async throws {
+    @Test func aNewNoticeRestartsTheTimeAndTheOldOneCannotClearIt() async throws {
         defer { RecsFixture.clearServer(key) }
         respond()
-        let (viewModel, _) = model()
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
+        let sleeper = ManualSleeper()
+        let (viewModel, _) = model(sleeper: sleeper)
         await viewModel.refreshIfNeeded()
         await viewModel.discard(try firstEntry(viewModel))
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        await viewModel.discard(try firstEntry(viewModel))
+        try await eventually("two timers were asked for") { sleeper.requested == [5, 5] }
         #expect(viewModel.notice != nil)
+        sleeper.release()
+        try await eventually("the notice went away") { viewModel.notice == nil }
     }
 
     // MARK: A4 · H4, H5
 
     /// A transport where the write of each manga takes `delays[id]` and fails if `failing` has it.
-    private func scripted(delays: [Int: TimeInterval] = [:], failing: Set<Int> = []) -> SuwayomiHelper.Transport {
+    private func scripted(delays: [Int: TimeInterval] = [:], failing: Set<Int> = [], reached: EventCounter = EventCounter()) -> SuwayomiHelper.Transport {
         { [server] request in
             let operation = SuwayomiFakeServer.operation(of: request)
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             let variables = body["variables"] as? [String: Any] ?? [:]
             let id = (variables["key"] as? String).flatMap { SuwayomiDiscardCodec.mangaId(ofKey: $0) } ?? (variables["id"] as? Int) ?? 0
+            if operation == "SuwaDiscardSet" { reached.increment() }
             if operation == "SuwaDiscardSet" || operation == "SuwaDiscardInfo" || operation == "SuwaDiscardDelete" {
                 try await Task.sleep(nanoseconds: UInt64((delays[id] ?? 0) * 1_000_000_000))
                 if operation == "SuwaDiscardSet", failing.contains(id) { throw URLError(.notConnectedToInternet) }
@@ -174,12 +193,13 @@ import Testing
         defer { RecsFixture.clearServer(key) }
         respond()
         server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
-        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645]))
+        let reached = EventCounter()
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645], reached: reached))
         await viewModel.refreshIfNeeded()
         let first = try entry(viewModel, 1645)
         let second = try entry(viewModel, 291)
         let discardingFirst = Task { await viewModel.discard(first) }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await eventually("the first write is on its way") { reached.count == 1 }
         await viewModel.discard(second)
         #expect(viewModel.notice == .discarded(mangaId: 291, title: "Manga 291"))
         await discardingFirst.value
@@ -193,11 +213,12 @@ import Testing
         respond()
         server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
         server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
-        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645]))
+        let reached = EventCounter()
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645], reached: reached))
         await viewModel.refreshIfNeeded()
         let first = try entry(viewModel, 1645)
         let discarding = Task { await viewModel.discard(first) }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await eventually("the write is on its way") { reached.count == 1 }
         await viewModel.undo()
         await discarding.value
         #expect(viewModel.notice == nil)
