@@ -124,9 +124,19 @@ struct TagMoreButton {
 }
 
 extension TagSearchModel {
+    /// The header only asks whether the row has more; the grid's model is made when the button is pressed, so
+    /// closing the grid is what releases it (B2).
     func moreButton(for rowId: String) -> TagMoreButton? {
-        guard let model = moreModel(for: rowId) else { return nil }
-        return TagMoreButton(open: { model })
+        guard hasMore(rowId) else { return nil }
+        return TagMoreButton(open: { [weak self] in self?.moreModel(for: rowId) })
+    }
+
+    private func hasMore(_ rowId: String) -> Bool {
+        guard let row = rows.first(where: { $0.id == rowId }), moreKinds[rowId] != nil else { return false }
+        switch row.state {
+            case let .library(_, more), let .byFilter(_, more), let .known(_, more): return more
+            default: return false
+        }
     }
 }
 

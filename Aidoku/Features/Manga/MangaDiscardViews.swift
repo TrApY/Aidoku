@@ -30,7 +30,7 @@ final class DiscardNoticeModel: ObservableObject {
         let mine = intent
         let mark = ForYouNotice.discarded(mangaId: mangaId, title: title)
         show(mark)
-        if await store.discard(mangaId: mangaId, title: title, serverSourceId: serverSourceId) == false, intent == mine, notice == mark {
+        if await store.discard(mangaId: mangaId, title: title, serverSourceId: serverSourceId) == false, intent == mine, notice == mark || notice == nil {
             show(.saveFailed)
         }
     }
@@ -144,9 +144,13 @@ struct MangaDiscardRow: View {
 
 extension DiscardNoticeModel {
     /// The «Volver a recomendar» of the page: restores that manga, with a failure notice if it can't.
+    /// It counts as an action after the discard (B3): the notice goes and an earlier failure says nothing.
     func undo(store: SuwayomiDiscardStore, mangaId: Int) async {
-        if await store.restore(mangaId: mangaId) == false {
-            showFailure()
+        intent += 1
+        let mine = intent
+        show(nil)
+        if await store.restore(mangaId: mangaId) == false, intent == mine, notice == nil {
+            show(.saveFailed)
         }
     }
 }

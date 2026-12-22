@@ -166,7 +166,7 @@ final class ForYouViewModel: ObservableObject {
         let mark = ForYouNotice.discarded(mangaId: entry.mangaId, title: entry.title)
         show(mark)
         if await store.discard(mangaId: entry.mangaId, title: entry.title, serverSourceId: entry.serverSourceId) == false,
-           intent == mine, notice == mark {
+           intent == mine, notice == mark || notice == nil {
             show(.saveFailed)
         }
     }
