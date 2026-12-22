@@ -175,6 +175,22 @@ extension MigrationEffectsTests {
             for _ in 0..<2 { await world.cleanUp(others + [new, another]) } // twice: a repeated one would stay behind
         }
 
+        /// SUWA-53 R2, G3: the whole queue of a destination goes, not only the second one.
+        @Test func threeOriginalsWithTheSameDestinationAreAllMigrated() async {
+            let others = (1...3).map { world.manga("antigua\($0)", "\($0)") }
+            for manga in others { await world.add(manga) }
+            let report = await MangaManager.shared.migrate(
+                options: .init(), fromSeries: others,
+                toSeries: Dictionary(uniqueKeysWithValues: others.map { ($0.identifier, new) }),
+                environment: world.environment(["nueva": { _ in MigrationWorld.chapters("n", 1...4) }])
+            )
+            #expect(Set(report.migrated.map(\.from.identifier)) == Set(others.map(\.identifier)))
+            #expect(report.failures.isEmpty)
+            #expect(await objects(new.identifier) == [1, 1])
+            for manga in others { #expect(await objects(manga.identifier) == [0, 0]) }
+            await world.cleanUp(others + [new])
+        }
+
         // MARK: M5
 
         private let inLibrary = Data(#"{"data":{"manga":{"inLibrary":true}}}"#.utf8)
