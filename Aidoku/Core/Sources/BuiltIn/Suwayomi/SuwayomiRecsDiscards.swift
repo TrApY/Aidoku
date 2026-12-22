@@ -285,10 +285,13 @@ struct SuwayomiRecsDiscards: Sendable {
     /// the write only counts if the server answers with the same key (R9).
     func save(mangaId: Int, now: Date = Date()) async throws -> SuwayomiDiscard {
         try await SuwayomiRecs.withDeadline(deadline) { [self] in
+            // both requests go to the same server: if it changed between them nothing is written (B4)
+            let server = try helper.getConfiguredServer()
             let info: InfoResponse = try await helper.request(
                 body: InfoPayload(variables: .init(id: mangaId)),
                 timeout: deadline
             )
+            guard (try? helper.getConfiguredServer()) == server else { throw SourceError.networkError }
             let key = SuwayomiDiscardCodec.key(mangaId)
             let at = Self.timestamp(now)
             let manga = info.data.manga
@@ -376,6 +379,10 @@ final class SuwayomiDiscardStore: ObservableObject {
     private var counter = 0
     private var chains: [Int: Task<Bool, Never>] = [:]
     private var writeEpoch = 0
+    /// B4: raised by `reset()`. A write or a read that began under an older one touches nothing when it ends.
+    private var epoch = 0
+    /// The `writeEpoch` at the last reset: a read begun before it (a smaller token) is from another server.
+    private var epochStart = 0
     private var lastWrite: [Int: Int] = [:]
     private var lastRead: Date?
     private static let libraryBatch = 200
@@ -401,7 +408,10 @@ final class SuwayomiDiscardStore: ObservableObject {
     /// The address or the user of a connection changed (A7): what was hidden belongs to another server.
     nonisolated static func connectionChanged(_ parentKey: String) {
         try? FileManager.default.removeItem(at: copyFile(parentKey: parentKey, directory: defaultCacheDirectory))
-        Task { @MainActor in stores[parentKey]?.reset() }
+        Task { @MainActor in
+            stores[parentKey]?.reset()
+            NotificationCenter.default.post(name: .suwayomiConnectionChanged, object: parentKey)
+        }
     }
 
     private nonisolated static var defaultCacheDirectory: URL {
@@ -414,6 +424,9 @@ final class SuwayomiDiscardStore: ObservableObject {
 
     /// Forgets everything: the store and its copy (the discards were of another server).
     func reset() {
+        epoch += 1
+        writeEpoch += 1
+        epochStart = writeEpoch
         confirmed = [:]
         pending = [:]
         generation = [:]
@@ -475,6 +488,8 @@ final class SuwayomiDiscardStore: ObservableObject {
     /// The discards a read found. Whatever has a write pending, or finished one after the read began, keeps
     /// its local state. Then the ones of manga already in the library are deleted (R14).
     func apply(serverDiscards: [SuwayomiDiscard], readToken: Int) async {
+        // a read begun before a change of server belongs to the old one: nothing, not even `lastRead` (B4)
+        guard readToken >= epochStart else { return }
         lastRead = now()
         let server = Dictionary(serverDiscards.map { ($0.mangaId, $0) }, uniquingKeysWith: { first, _ in first })
         var merged = confirmed
@@ -493,17 +508,22 @@ final class SuwayomiDiscardStore: ObservableObject {
     /// discard wasn't written after this read began. In batches of 200, with no cap. Until the app's library
     /// can be read nothing is dropped.
     private func dropLibraryOnes(readToken: Int) async {
+        let myEpoch = epoch
         let candidates = confirmed.keys.filter { pending[$0] == nil && (lastWrite[$0] ?? 0) <= readToken }.sorted()
         var deletions: [Task<Bool, Never>] = []
         for start in stride(from: 0, to: candidates.count, by: Self.libraryBatch) {
             let batch = Array(candidates[start..<min(start + Self.libraryBatch, candidates.count)])
-            guard let onServer = try? await api.inLibrary(ids: batch).intersection(batch), !onServer.isEmpty else { continue }
+            let found = try? await api.inLibrary(ids: batch).intersection(batch)
+            guard epoch == myEpoch else { return }
+            guard let onServer = found, !onServer.isEmpty else { continue }
             let identifiers = onServer.sorted().compactMap { id in
                 confirmed[id]?.sourceId.map {
                     (id, MangaIdentifier(sourceKey: SuwayomiServerSourceConfig.key(parentKey: api.parentKey, serverSourceId: $0), mangaKey: "\(id)"))
                 }
             }
-            guard let inApp = await appLibrary(identifiers.map(\.1)) else { break }
+            let known = await appLibrary(identifiers.map(\.1))
+            guard epoch == myEpoch else { return }
+            guard let inApp = known else { break }
             // the answers took time: whatever was written meanwhile stays
             for (id, identifier) in identifiers where inApp.contains(identifier) {
                 guard pending[id] == nil, (lastWrite[id] ?? 0) <= readToken, confirmed[id] != nil else { continue }
@@ -568,18 +588,25 @@ final class SuwayomiDiscardStore: ObservableObject {
     private func perform(_ mangaId: Int, _ intent: Intent, _ ticket: Int) async -> Bool {
         // a newer intention for this manga is queued behind: it decides
         guard generation[mangaId] == ticket else { return true }
+        // a change of server while this runs (B4): it ends without touching state, copy or `lastRead`
+        let myEpoch = epoch
         var succeeded = true
         do {
             switch intent {
                 case .discard:
-                    confirmed[mangaId] = try await api.save(mangaId: mangaId, now: now())
+                    let saved = try await api.save(mangaId: mangaId, now: now())
+                    guard epoch == myEpoch else { return true }
+                    confirmed[mangaId] = saved
                 case .restore:
                     try await api.delete(mangaId: mangaId)
+                    guard epoch == myEpoch else { return true }
                     confirmed[mangaId] = nil
             }
         } catch {
             // the answer may have been lost and the write not: read the key again before deciding
-            if let stored = try? await api.isStored(mangaId: mangaId) {
+            let check = try? await api.isStored(mangaId: mangaId)
+            guard epoch == myEpoch else { return true }
+            if let stored = check {
                 switch intent {
                     case let .discard(local):
                         if stored { confirmed[mangaId] = confirmed[mangaId] ?? local } else { succeeded = false }

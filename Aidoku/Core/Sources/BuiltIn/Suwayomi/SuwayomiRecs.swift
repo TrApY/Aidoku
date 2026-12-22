@@ -583,4 +583,10 @@ actor SuwayomiRecsCache {
     func removeAll() {
         values.removeAll()
     }
+
+    /// One entry, in memory and in Caches/ (the list of a server that is no longer the one in use).
+    func remove(_ key: String) {
+        values[key] = nil
+        if let url = fileUrl(key) { try? FileManager.default.removeItem(at: url) }
+    }
 }

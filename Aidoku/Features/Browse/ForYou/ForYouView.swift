@@ -133,6 +133,11 @@ final class ForYouViewModel: ObservableObject {
     private var loaded = false
     private var reading = false
     private var lastRead: Date?
+    private var currentConnection: String?
+    /// Raised when the server changes: a read that began before it shows nothing (B4).
+    private var connectionEpoch = 0
+    private var reloadAfter = false
+    private var connectionObserver: AnyCancellable?
 
     init(
         connection: @escaping () async -> String? = { await ForYouViewModel.firstConnection() },
@@ -151,6 +156,26 @@ final class ForYouViewModel: ObservableObject {
         self.noticeDuration = noticeDuration
         self.sleep = sleep
         self.storeFor = storeFor
+        connectionObserver = center.publisher(for: .suwayomiConnectionChanged).sink { [weak self] note in
+            guard let key = note.object as? String else { return }
+            Task { @MainActor [weak self] in await self?.serverChanged(key) }
+        }
+    }
+
+    /// The server of the connection changed (B4): the list and the time of the last read belonged to the old one.
+    private func serverChanged(_ key: String) async {
+        guard key == currentConnection else { return }
+        connectionEpoch += 1
+        shown = nil
+        lastRead = nil
+        lastReadFailed = false
+        await cache.remove("\(key)|for-you")
+        render(failed: false)
+        if reading {
+            reloadAfter = true
+        } else {
+            await load(force: true)
+        }
     }
 
     /// The first Suwayomi connection with a server configured.
@@ -203,7 +228,10 @@ final class ForYouViewModel: ObservableObject {
         guard triggers.isEmpty else { return }
         triggers = ForYouRefreshTriggers.names.map { name in
             center.publisher(for: name).sink { [weak self] _ in
-                Task { @MainActor [weak self] in await self?.refreshIfNeeded() }
+                Task { @MainActor [weak self] in
+                await self?.refreshIfNeeded()
+                self?.triggersHandled += 1
+            }
             }
         }
     }
@@ -228,7 +256,15 @@ final class ForYouViewModel: ObservableObject {
     func load(force: Bool) async {
         guard !reading else { return }
         reading = true
-        defer { reading = false }
+        await loadOnce(force: force)
+        reading = false
+        if reloadAfter {
+            reloadAfter = false
+            await load(force: true)
+        }
+    }
+
+    private func loadOnce(force: Bool) async {
         loaded = true
         guard let parentKey = await connection() else {
             shown = nil
@@ -236,8 +272,10 @@ final class ForYouViewModel: ObservableObject {
             searchingMore = false
             return
         }
+        currentConnection = parentKey
         let store = attach(parentKey)
         let key = "\(parentKey)|for-you"
+        let epoch = connectionEpoch
         if !force, let cached: SuwayomiRecs.ForYouResult = await cache.memory(key) {
             shown = cached
             lastRead = lastRead ?? clock()
@@ -253,6 +291,8 @@ final class ForYouViewModel: ObservableObject {
         let token = store.beginRead()
         do {
             let read = try await SuwayomiRecsReader(parentKey: parentKey, transport: transport).forYouRead()
+            // the server changed while it was being read: this is the old one's list (B4)
+            guard epoch == connectionEpoch else { return }
             await cache.set(read.result, for: key)
             shown = read.result
             lastRead = clock()
@@ -263,6 +303,7 @@ final class ForYouViewModel: ObservableObject {
                 await store.apply(serverDiscards: discards, readToken: token)
             }
         } catch {
+            guard epoch == connectionEpoch else { return }
             LogManager.logger.warn("Para ti no leído: \(error)")
             lastReadFailed = true
             render(failed: true)

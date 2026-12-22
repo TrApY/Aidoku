@@ -226,7 +226,7 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         defer { NotificationCenter.default.removeObserver(token) }
         tabs.selectedSegmentIndex = BrowseTab.sources.rawValue
         tabs.sendActions(for: .valueChanged)
-        #expect(heard.count == 0) // another tab: nothing
+        #expect(heard.count < 1) // another tab: nothing
         tabs.selectedSegmentIndex = BrowseTab.forYou.rawValue
         tabs.sendActions(for: .valueChanged)
         #expect(heard.count == 1)

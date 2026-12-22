@@ -142,14 +142,13 @@ import Testing
         server.respond("SuwaRecsForYou", .failure(URLError(.notConnectedToInternet)))
         center.post(name: .suwayomiConnectionChanged, object: key)
         try await eventually("it read again at once and the old list is gone") { viewModel.state == .error }
-        // and another connection's change is none of its business
+        #expect(server.count("SuwaRecsForYou") == 2)
+        // another connection's change is none of its business: it reads nothing; then the real one reads once
         respondList([3])
         center.post(name: .suwayomiConnectionChanged, object: "another")
-        await viewModel.refreshIfNeeded()
-        #expect(server.count("SuwaRecsForYou") == 2)
-        // a good answer from the new server shows
-        await viewModel.load(force: true)
-        #expect(shownIds(viewModel) == [3])
+        center.post(name: .suwayomiConnectionChanged, object: key)
+        try await eventually("the new server's list is shown") { shownIds(viewModel) == [3] }
+        #expect(server.count("SuwaRecsForYou") == 3)
     }
 
     @Test func aReadOfTheOldServerThatEndsAfterTheChangeIsNotShown() async throws {
