@@ -628,3 +628,8 @@ final class SuwayomiDiscardStore: ObservableObject {
         }
     }
 }
+
+extension Notification.Name {
+    /// The server or user of a Suwayomi connection changed, or the connection went: `object` is its key (B4).
+    static let suwayomiConnectionChanged = Notification.Name("suwayomiConnectionChanged")
+}

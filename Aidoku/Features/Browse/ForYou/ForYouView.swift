@@ -124,6 +124,8 @@ final class ForYouViewModel: ObservableObject {
     private var store: SuwayomiDiscardStore?
     private var subscription: AnyCancellable?
     private var triggers: [AnyCancellable] = []
+    /// How many times a notification of `ForYouRefreshTriggers` has been dealt with (tests wait for it).
+    private(set) var triggersHandled = 0
     /// The last read failed (kept for the renders that come from the discards, A4).
     private var lastReadFailed = false
     /// Counts the user's actions: a failure is only shown if no later action exists (A4).
@@ -138,6 +140,7 @@ final class ForYouViewModel: ObservableObject {
         transport: SuwayomiHelper.Transport? = nil,
         clock: @escaping () -> Date = Date.init,
         noticeDuration: TimeInterval = 5,
+        center: NotificationCenter = .default,
         sleep: @escaping NoticeSleep = NoticeTimer.real,
         storeFor: @escaping (String) -> SuwayomiDiscardStore = { SuwayomiDiscardStore.shared(for: $0) }
     ) {

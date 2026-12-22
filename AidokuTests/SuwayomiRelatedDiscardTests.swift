@@ -118,15 +118,17 @@ import Testing
         #expect(store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
         await store.refresh()
         #expect(server.count("SuwaDiscardList") == 1)
-        now += 61
-        server.respond("SuwaDiscardList", .success(DiscardFixture.listAnswer([])))
-        await store.refresh()
-        #expect(server.count("SuwaDiscardList") == 2)
-        #expect(store.discards.isEmpty)
-        // a failed read keeps what there is
+        // a failed read keeps what there is: with a discard already loaded, so keeping it means something (B5)
         now += 61
         server.respond("SuwaDiscardList", .failure(URLError(.timedOut)))
         await store.refresh()
+        #expect(server.count("SuwaDiscardList") == 2)
+        #expect(store.isDiscarded(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus))
+        // and a read that does answer «none» takes it away
+        now += 61
+        server.respond("SuwaDiscardList", .success(DiscardFixture.listAnswer([])))
+        await store.refresh()
+        #expect(server.count("SuwaDiscardList") == 3)
         #expect(store.discards.isEmpty)
     }
 
@@ -219,6 +221,30 @@ import Testing
         let model = DiscardNoticeModel(duration: 5)
         await model.undo(store: store, mangaId: 5)
         #expect(model.notice == .saveFailed)
+    }
+
+    /// D8 by behaviour (B5): adding the manga to the library through the real `MangaManager` takes its discard away
+    /// (and the delete reaches the server), with no peeking at the code.
+    @Test func addingAServerMangaThroughTheMangaManagerDropsItsDiscard() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        let child = SuwayomiServerSourceConfig(
+            key: "\(key).\(RecsFixture.olympus)", parentKey: key, serverSourceId: RecsFixture.olympus, name: "Olympus", lang: "es",
+            iconUrl: "", isNsfw: false, supportsLatest: true, available: true
+        )
+        SuwayomiConnections.shared.register(child: child)
+        defer { SuwayomiConnections.shared.unregister(child.key) }
+        let store = store()
+        SuwayomiDiscardStore.register(store, for: key)
+        await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        #expect(store.count == 1)
+        let manga = AidokuRunner.Manga(sourceKey: child.key, key: "5", title: "Manga 5")
+        let chapter = AidokuRunner.Chapter(key: "c1", chapterNumber: 1)
+        await MangaManager.shared.addToLibrary(manga: manga, chapters: [chapter], bindTrackers: false)
+        try await eventually("the discard is gone and the delete reached the server") {
+            store.discards.isEmpty && server.count("SuwaDiscardDelete") == 1
+        }
+        await MangaManager.shared.removeFromLibrary(mangaId: manga.identifier)
     }
 
     @Test func theTextsOfTheMangaPage() {

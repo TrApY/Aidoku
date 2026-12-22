@@ -203,28 +203,27 @@ enum TagApiFixture {
 
     // MARK: R6 · limiter
 
+    /// B5: no bound on the wall clock. If the 30 s counted from when the search is queued, the fifth one would give up
+    /// while waiting and its request would never leave; counted from its start, it leaves and gives up on its own.
     @Test func theThirtySecondsCountFromWhenTheSearchStartsNotFromWhenItWaitsForATurn() async throws {
         defer { RecsFixture.clearServer(key) }
         server.respond("FetchSourceMangaByTag", delay: 3, .success(TagApiFixture.page([1], source: TagFixture.olympus)))
         let limiter = SuwayomiSearchLimiter(limit: 4)
         let api = api(deadline: 0.4, limiter: limiter)
-        let start = Date()
-        let finishes = await withTaskGroup(of: TimeInterval.self) { group in
+        let failures = EventCounter()
+        await withTaskGroup(of: Void.self) { group in
             for index in 0..<5 {
                 group.addTask {
-                    _ = try? await api.fetch(serverSourceId: "\(index)", change: .init(position: 1, selectState: 1), page: 1)
-                    return Date().timeIntervalSince(start)
+                    do {
+                        _ = try await api.fetch(serverSourceId: "\(index)", change: .init(position: 1, selectState: 1), page: 1)
+                    } catch {
+                        failures.increment()
+                    }
                 }
             }
-            var all: [TimeInterval] = []
-            for await time in group { all.append(time) }
-            return all.sorted()
         }
-        #expect(finishes.count == 5)
-        // four started at once and gave up at ~0.4 s; the fifth got its turn then and gave up ~0.4 s later
-        #expect(finishes[3] < 0.75)
-        #expect(finishes[4] > 0.7)
-        #expect(finishes[4] < 1.6)
+        #expect(failures.count == 5)
+        #expect(server.count("FetchSourceMangaByTag") == 5)
         #expect(server.maxInFlight("FetchSourceMangaByTag") <= 4)
     }
 

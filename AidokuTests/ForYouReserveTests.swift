@@ -181,6 +181,9 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         viewModel.startObserving(center: center) // twice: still one subscription
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         center.post(name: .forYouTabShown, object: nil)
+        // the two notices inside the 60 s are dealt with BEFORE the clock moves (B5)
+        try await eventually("both notices were dealt with") { viewModel.triggersHandled == 2 }
+        #expect(server.count("SuwaRecsForYou") == 1)
         respond(list: [700], reserve: [])
         clock.now += 61
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -209,19 +212,24 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         #expect(server.count("SuwaRecsForYou") == 2)
     }
 
-    private func sourceText(_ path: String, file: String = #filePath) throws -> String {
-        let root = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
-    }
-
-    /// Deleting the hook of Explorar or the call of D8 must turn something red (they live in files with no test of their own).
-    @Test func theHooksOutsideTheViewsAreStillThere() throws {
-        let browse = try sourceText("Aidoku/Features/Browse/BrowseViewController.swift")
-        #expect(browse.contains("NotificationCenter.default.post(name: .forYouTabShown"))
-        let manager = try sourceText("Aidoku/Core/Library/Services/MangaManager.swift")
-        #expect(manager.contains("SuwayomiRecs.libraryAdded(sourceKey: manga.sourceKey, mangaKey: manga.key)"))
-        let view = try sourceText("Aidoku/Features/Browse/ForYou/ForYouView.swift")
-        #expect(!view.contains("scenePhase"))
+    /// R8 by behaviour (B5): choosing «Para ti» in Explorar announces it. The real screen is loaded and its tab
+    /// control driven, as a finger would.
+    @Test func choosingTheForYouTabInExplorarAnnouncesIt() throws {
+        let browse = BrowseViewController()
+        browse.loadViewIfNeeded()
+        func controls(_ view: UIView) -> [UISegmentedControl] {
+            (view as? UISegmentedControl).map { [$0] } ?? view.subviews.flatMap(controls)
+        }
+        let tabs = try #require(controls(browse.view).first)
+        let heard = EventCounter()
+        let token = NotificationCenter.default.addObserver(forName: .forYouTabShown, object: nil, queue: nil) { _ in heard.increment() }
+        defer { NotificationCenter.default.removeObserver(token) }
+        tabs.selectedSegmentIndex = BrowseTab.sources.rawValue
+        tabs.sendActions(for: .valueChanged)
+        #expect(heard.count == 0) // another tab: nothing
+        tabs.selectedSegmentIndex = BrowseTab.forYou.rawValue
+        tabs.sendActions(for: .valueChanged)
+        #expect(heard.count == 1)
     }
 
     // MARK: Joining list and reserve
