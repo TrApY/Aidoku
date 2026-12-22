@@ -98,6 +98,14 @@ actor NewChaptersCheck {
     private var states: [String: NewChaptersState] = [:]
     private var lastStart: Date?
 
+    /// One run at a time reads again. The others wait for it; one cancelled while it waits leaves without cutting it.
+    private let readingTurn = SuwayomiSearchLimiter(limit: 1)
+    /// How many have started, and whether the last one is still going.
+    private var readings = 0
+    private var isReading = false
+    /// The last time each series could not be read: with which stamp, and in which reading.
+    private var tried: [String: [Int: (stamp: Int, reading: Int)]] = [:]
+
     init(environment: Environment = .init()) {
         self.environment = environment
     }
@@ -122,6 +130,8 @@ actor NewChaptersCheck {
     /// Asks, notifies and reads again. Returns the manga the daily refresh has to say nothing about.
     @discardableResult
     func run(_ trigger: NewChaptersTrigger) async -> Set<MangaIdentifier> {
+        // what is tried from here on, also by the reading that is going on, is not tried again by this run
+        let firstReading = isReading ? readings : readings + 1
         let start = await begin(trigger)
         guard start.goes else { return [] }
         let connections = await environment.connections()
@@ -140,10 +150,37 @@ actor NewChaptersCheck {
             }
             answered.forEach(persist)
         }
-        if trigger != .daily {
-            await reread(connections, trigger: trigger, answered: answered)
-        }
+        if trigger != .daily { await reread(connections, trigger: trigger, answered: answered, firstReading: readings + 1) } // pendiente[A#3]
         return covered
+    }
+
+    /// After telling: reads again the series that wait for it, and asks for the download ahead of what was written in
+    /// the background. In one turn, so that two runs at once never read, nor count a failure, twice.
+    private func catchUp(_ connections: [Connection], trigger: NewChaptersTrigger, answered: Set<String>, firstReading: Int) async {
+        let hasWork = connections.contains { connection in
+            guard let state = state(of: connection.key) else { return false }
+            return (trigger != .daily && !state.pending.isEmpty) || (trigger != .background && !state.ahead.isEmpty)
+        }
+        guard hasWork else { return }
+        try? await readingTurn.run { [self] in
+            await readingStarted()
+            if trigger != .daily {
+                await reread(connections, trigger: trigger, answered: answered, firstReading: firstReading)
+            }
+            if trigger != .background {
+                await downloadAhead(connections)
+            }
+            await readingEnded()
+        }
+    }
+
+    private func readingStarted() {
+        readings += 1
+        isReading = true
+    }
+
+    private func readingEnded() {
+        isReading = false
     }
 
     private func begin(_ trigger: NewChaptersTrigger) async -> (goes: Bool, asks: Bool) {
@@ -285,7 +322,8 @@ actor NewChaptersCheck {
     }
 
     /// Reads again the series that wait for it, one by one. `answered`: the connections that answered in this run.
-    private func reread(_ connections: [Connection], trigger: NewChaptersTrigger, answered: Set<String>) async {
+    /// `firstReading`: what could not be read in this reading or a later one is left for another run.
+    private func reread(_ connections: [Connection], trigger: NewChaptersTrigger, answered: Set<String>, firstReading: Int) async {
         let onlyOnWifi = environment.onlyOnWifi()
         let network = environment.network()
         func ready(_ connection: Connection) -> [Int] {
@@ -294,6 +332,10 @@ actor NewChaptersCheck {
                     NewChaptersRule.mayReread(
                         $0.value.reason, trigger: trigger, network: network, onlyOnWifi: onlyOnWifi, cellular: environment.cellular
                     )
+                }
+                .filter { id, pending in
+                    guard let last = tried[connection.key]?[id], last.stamp == pending.stamp else { return true }
+                    return last.reading < firstReading
                 }
                 .sorted { ($0.value.reason == .news ? 0 : 1, $0.key) < ($1.value.reason == .news ? 0 : 1, $1.key) }
                 .map(\.key)
@@ -347,12 +389,11 @@ actor NewChaptersCheck {
                 guard let outcome else { throw SourceError.message("NO_CHAPTERS") } // an empty list writes nothing
                 if outcome.newChapterCount > 0 {
                     newChapters = true
-                    if trigger == .opening {
-                        await environment.ensureAhead(manga)
-                    }
+                    if trigger == .opening { await environment.ensureAhead(manga) } // pendiente[A#4]
                 }
             } catch {
                 if Task.isCancelled || error is CancellationError { return .stopped }
+                tried[connection, default: [:]][id] = (stamp, readings)
                 if !answers, case .networkError = error as? SourceError { return .stopped } // no connection: not its fault
                 LogManager.logger.info("New chapters: \(manga.identifier) could not be read again: \(error)")
                 fail(id, connection: connection)
@@ -360,7 +401,32 @@ actor NewChaptersCheck {
             }
         }
         finish(id, connection: connection, stamp: stamp)
+         // pendiente[A#5]
         return .written(newChapters: newChapters)
+    }
+
+    /// The series written in the background that are still in the library.
+    private func downloadAhead(_ connections: [Connection]) async {
+        let waiting = connections.filter { state(of: $0.key)?.ahead.isEmpty == false }
+        guard !Task.isCancelled, !waiting.isEmpty else { return }
+        await environment.waitForSources()
+        for connection in waiting {
+            let library = await library(of: connection)
+            for id in (state(of: connection.key)?.ahead ?? []).sorted() {
+                await downloadAhead(id, library[id] ?? [], connection: connection.key)
+            }
+        }
+    }
+
+    /// Forgotten only once it was asked for: cut before, the next run does it.
+    private func downloadAhead(_ id: Int, _ entries: [LibraryRefreshEntry], connection: String) async {
+        for entry in entries {
+            guard !Task.isCancelled else { return }
+            await environment.ensureAhead(entry.toManga().toNew())
+        }
+        guard !Task.isCancelled else { return }
+        states[connection]?.ahead.remove(id)
+        persist(connection)
     }
 
     private func isPending(_ id: Int, connection: String) -> Bool {

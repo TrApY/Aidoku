@@ -58,11 +58,26 @@ struct NewChaptersState: Codable, Equatable, Sendable {
     var known: Set<Int> = []
     /// The series whose chapters have to be read again.
     var pending: [Int: Pending] = [:]
+    /// The series whose new chapters were written in the background: their download ahead is asked for when the app
+    /// comes back or in the daily refresh (D14).
+    var ahead: Set<Int> = []
 
     /// The new chapters win over the seeding, and are never downgraded.
     mutating func putOff(_ series: Int, _ reason: Reason) {
         if reason == .seeded, pending[series] != nil { return }
         pending[series] = .init(reason: reason, stamp: mark)
+    }
+}
+
+extension NewChaptersState {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        address = try values.decode(String.self, forKey: .address)
+        mark = try values.decode(Int.self, forKey: .mark)
+        seen = try values.decode([Int: Int].self, forKey: .seen)
+        known = try values.decode(Set<Int>.self, forKey: .known)
+        pending = try values.decode([Int: Pending].self, forKey: .pending)
+        ahead = try values.decode(Set<Int>.self, forKey: .ahead) // pendiente[A#1]
     }
 }
 
@@ -96,6 +111,7 @@ enum NewChaptersRule {
         state.known = answer.library.intersection(series.keys)
         if let previous, previous.address == address {
             state.pending = previous.pending
+             // pendiente[A#2]
         }
         for id in state.known where series[id]?.skipped == false {
             state.putOff(id, .seeded)

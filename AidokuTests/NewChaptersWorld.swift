@@ -72,6 +72,10 @@ final class NewChaptersWorld: @unchecked Sendable {
     let cancelled = Box(0)
     let libraryChanges = Box(0)
     let ahead = Box<[String]>([])
+    /// What was saved as waiting for its download ahead while it was being asked for.
+    let aheadWhileAsking = Box<[Set<Int>]>([])
+    /// Openings that got to look whether the reader is open.
+    let openings = Box(0)
     let saved = Box<[String: Data]>([:])
     let limitReached = Box(false)
     let writes = SuwayomiSearchLimiter(limit: 1)
@@ -239,8 +243,14 @@ final class NewChaptersWorld: @unchecked Sendable {
             cellular: cellular,
             skipOptions: { [skipOptions] in skipOptions.value },
             excludedCategories: { [excluded] in excluded.value },
-            isReaderOpen: { [readerIsOpen] in readerIsOpen.value },
-            ensureAhead: { [ahead] manga in ahead.change { $0.append(manga.key) } },
+            isReaderOpen: { [readerIsOpen, openings] in
+                openings.change { $0 += 1 }
+                return readerIsOpen.value
+            },
+            ensureAhead: { [weak self, ahead, aheadWhileAsking] manga in
+                ahead.change { $0.append(manga.key) }
+                aheadWhileAsking.change { $0.append(self?.state?.ahead ?? []) }
+            },
             libraryChanged: { [libraryChanges] in libraryChanges.change { $0 += 1 } },
             notifications: notifications,
             writes: writes,
