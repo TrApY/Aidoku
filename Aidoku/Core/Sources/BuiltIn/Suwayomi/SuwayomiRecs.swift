@@ -281,7 +281,7 @@ enum SuwayomiRecs {
 
     /// «Relacionados» stays drawn while there is a notice, even if its last card was discarded (so «Deshacer» stays).
     static func showsRelatedSection(visible: [Entry], notice: ForYouNotice?) -> Bool {
-        !visible.isEmpty
+        !visible.isEmpty || notice != nil
     }
 
     /// Where a discard of a manga page goes: only a manga of a server source that isn't in the library (D18).
@@ -479,7 +479,9 @@ struct SuwayomiRecsReader: Sendable {
         try await SuwayomiRecs.withDeadline(deadline) { [self] in
             let baseUrl = try helper.getConfiguredServer()
             let response: SuwayomiRecs.ForYouResponse = try await helper.request(body: ForYouPayload(), timeout: deadline)
-            let list = SuwayomiRecs.decode(response.data?.recs?.nodes?.first?.value)
+            // an answer with errors, or without the list's nodes, is a failure and not «no recommendations» (A3)
+            guard let recsNodes = response.data?.recs?.nodes else { throw SourceError.networkError }
+            let list = SuwayomiRecs.decode(recsNodes.first?.value)
             let reserve = SuwayomiRecs.decode(response.data?.reserva?.nodes?.first?.value)
             // R2: a reserve of another night is not this list's
             let published = list.at != nil && reserve.at == list.at
@@ -513,7 +515,8 @@ struct SuwayomiRecsReader: Sendable {
                 body: RelatedPayload(variables: .init(mangaId: mangaId)),
                 timeout: deadline
             )
-            let value = response.data?.manga?.meta?.first { $0.key == SuwayomiRecs.relatedKey }?.value
+            guard let meta = response.data?.manga?.meta else { throw SourceError.networkError } // A3
+            let value = meta.first { $0.key == SuwayomiRecs.relatedKey }?.value
             let list = SuwayomiRecs.decode(value)
             return try await resolve(list.items, baseUrl: baseUrl, excluding: mangaId)
         }
@@ -527,9 +530,10 @@ struct SuwayomiRecsReader: Sendable {
             body: MangasPayload(variables: .init(ids: ids)),
             timeout: deadline
         )
+        guard let nodes = response.data?.mangas?.nodes else { throw SourceError.networkError } // A3
         return SuwayomiRecs.entries(
             items: items,
-            nodes: response.data?.mangas?.nodes ?? [],
+            nodes: nodes,
             parentKey: parentKey,
             baseUrl: baseUrl,
             excluding: excluding

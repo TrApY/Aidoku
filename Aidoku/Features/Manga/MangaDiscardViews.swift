@@ -15,22 +15,29 @@ final class DiscardNoticeModel: ObservableObject {
 
     private let duration: TimeInterval
     private var timer: Task<Void, Never>?
+    /// Counts the user's actions: a failure is only shown if no later action exists (A4).
+    private var intent = 0
 
     init(duration: TimeInterval = 5) {
         self.duration = duration
     }
 
     func discard(store: SuwayomiDiscardStore, mangaId: Int, title: String, serverSourceId: String) async {
-        show(.discarded(mangaId: mangaId, title: title))
-        if await store.discard(mangaId: mangaId, title: title, serverSourceId: serverSourceId) == false {
+        intent += 1
+        let mine = intent
+        let mark = ForYouNotice.discarded(mangaId: mangaId, title: title)
+        show(mark)
+        if await store.discard(mangaId: mangaId, title: title, serverSourceId: serverSourceId) == false, intent == mine, notice == mark {
             show(.saveFailed)
         }
     }
 
     func undo(store: SuwayomiDiscardStore) async {
         guard case let .discarded(mangaId, _) = notice else { return }
+        intent += 1
+        let mine = intent
         show(nil)
-        if await store.restore(mangaId: mangaId) == false {
+        if await store.restore(mangaId: mangaId) == false, intent == mine, notice == nil {
             show(.saveFailed)
         }
     }
@@ -154,7 +161,7 @@ struct RelatedSectionView: View {
     }
 
     var body: some View {
-        if !visible.isEmpty {
+        if SuwayomiRecs.showsRelatedSection(visible: visible, notice: notice.notice) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(NSLocalizedString("MANGA_RELATED"))

@@ -186,7 +186,8 @@ final class TagSearchModel: ObservableObject {
 
     private func refreshNothingFound() {
         let ended = !rows.isEmpty && !rows.contains { $0.state == .loading }
-        nothingFound = ended && !rows.contains { !$0.state.entries.isEmpty }
+        // a row that didn't answer means «we don't know», not «there is nothing» (H7)
+        nothingFound = ended && !rows.contains { !$0.state.entries.isEmpty || $0.state == .failed }
     }
 
     /// «En tu biblioteca»: by canonical genre, from what the app already has (R11).

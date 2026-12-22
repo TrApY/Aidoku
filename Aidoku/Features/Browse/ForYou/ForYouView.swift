@@ -83,7 +83,7 @@ enum ForYouState: Equatable {
 /// What makes «Para ti» look again at the server (R8, A11): the app coming back to the foreground and Explorar showing
 /// the tab. The view appearing again (a manga page closed) is `refreshIfNeeded` called by the view itself.
 enum ForYouRefreshTriggers {
-    static let names: [Notification.Name] = []
+    static let names: [Notification.Name] = [UIApplication.didBecomeActiveNotification, .forYouTabShown]
 }
 
 /// The banner under «Para ti» (D17, D20).
@@ -115,6 +115,11 @@ final class ForYouViewModel: ObservableObject {
     private var shown: SuwayomiRecs.ForYouResult?
     private var store: SuwayomiDiscardStore?
     private var subscription: AnyCancellable?
+    private var triggers: [AnyCancellable] = []
+    /// The last read failed (kept for the renders that come from the discards, A4).
+    private var lastReadFailed = false
+    /// Counts the user's actions: a failure is only shown if no later action exists (A4).
+    private var intent = 0
     private var loaded = false
     private var reading = false
     private var lastRead: Date?
@@ -146,8 +151,12 @@ final class ForYouViewModel: ObservableObject {
     /// 5 s and, if the server doesn't keep it, the card comes back saying so (D20). No hidden queue.
     func discard(_ entry: SuwayomiRecs.Entry) async {
         guard let store else { return }
-        show(.discarded(mangaId: entry.mangaId, title: entry.title))
-        if await store.discard(mangaId: entry.mangaId, title: entry.title, serverSourceId: entry.serverSourceId) == false {
+        intent += 1
+        let mine = intent
+        let mark = ForYouNotice.discarded(mangaId: entry.mangaId, title: entry.title)
+        show(mark)
+        if await store.discard(mangaId: entry.mangaId, title: entry.title, serverSourceId: entry.serverSourceId) == false,
+           intent == mine, notice == mark {
             show(.saveFailed)
         }
     }
@@ -155,8 +164,10 @@ final class ForYouViewModel: ObservableObject {
     /// «Deshacer» inside the 5 s: the card goes back to its place (R15).
     func undo() async {
         guard let store, case let .discarded(mangaId, _) = notice else { return }
+        intent += 1
+        let mine = intent
         show(nil)
-        if await store.restore(mangaId: mangaId) == false {
+        if await store.restore(mangaId: mangaId) == false, intent == mine, notice == nil {
             show(.saveFailed)
         }
     }
@@ -174,7 +185,14 @@ final class ForYouViewModel: ObservableObject {
     }
 
     /// Listens to `ForYouRefreshTriggers` (once).
-    func startObserving(center: NotificationCenter = .default) {}
+    func startObserving(center: NotificationCenter = .default) {
+        guard triggers.isEmpty else { return }
+        triggers = ForYouRefreshTriggers.names.map { name in
+            center.publisher(for: name).sink { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.refreshIfNeeded() }
+            }
+        }
+    }
 
     /// The tab was opened, came back, or the app became active (R7, R8): the first time it reads; after that,
     /// only if more than 60 s have passed since the last read (one query: list, reserve, state and discards).
@@ -224,6 +242,7 @@ final class ForYouViewModel: ObservableObject {
             await cache.set(read.result, for: key)
             shown = read.result
             lastRead = clock()
+            lastReadFailed = false
             render(failed: false)
             // nil: the discards couldn't be read, the last known ones stay (R10)
             if let discards = read.discards {
@@ -231,6 +250,7 @@ final class ForYouViewModel: ObservableObject {
             }
         } catch {
             LogManager.logger.warn("Para ti no leído: \(error)")
+            lastReadFailed = true
             render(failed: true)
         }
     }
@@ -241,7 +261,7 @@ final class ForYouViewModel: ObservableObject {
         if self.store !== store {
             self.store = store
             discardStore = store
-            subscription = store.didChange.sink { [weak self] in self?.render(failed: false) }
+            subscription = store.didChange.sink { [weak self] in self?.render(failed: self?.lastReadFailed ?? false) }
         }
         return store
     }
@@ -282,7 +302,6 @@ extension Notification.Name {
 struct ForYouView: View {
     @StateObject private var viewModel: ForYouViewModel
     @EnvironmentObject private var path: NavigationCoordinator
-    @Environment(\.scenePhase) private var scenePhase
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .top)]
 
@@ -299,15 +318,10 @@ struct ForYouView: View {
         .refreshable {
             await viewModel.load(force: true)
         }
-        .task {
-            await viewModel.refreshIfNeeded()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { await viewModel.refreshIfNeeded() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .forYouTabShown)) { _ in
+        // first time, tab shown again, app back in the foreground and a manga page closed all end in the same call:
+        // it reads again only if more than 60 s have passed (A11)
+        .onAppear {
+            viewModel.startObserving()
             Task { await viewModel.refreshIfNeeded() }
         }
         .overlay(alignment: .bottom) {
