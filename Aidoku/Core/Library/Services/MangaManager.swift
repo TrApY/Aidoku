@@ -800,7 +800,20 @@ extension MangaManager {
             onFailure(.noChapters)
             return nil
         }
-         // pendiente[M9#8]
+        // nor one that does not reach where the user is, unless they said so (SUWA-53 M9)
+        let checksShortfall = switch environment.shortfallPolicy {
+            case .ask: !allowShortfall
+            case .block: true
+            case .allow: false
+        }
+        // only replacing and carrying what was read over loses the place
+        if checksShortfall && options.readChapters && !options.keepOriginal {
+            let read = await DataRepositories.shared.history.migrationEntries(of: oldManga.identifier)
+            if let shortfall = MigrationShortfall.check(old: read, newChapters: newChapters) {
+                onFailure(.shortfall(shortfall))
+                return nil
+            }
+        }
         // keep the original = add the new entry next to it (the old «copy»); otherwise replace it
         let copy = options.keepOriginal
         // was the new entry already in the library (it keeps its own categories)

@@ -29,6 +29,35 @@ struct MigrationShortfall: Equatable, Sendable {
 
     /// nil if the destination is good enough. A gap below what was read does not count.
     static func check(old: [MigrationHistory.Entry], newChapters: [AidokuRunner.Chapter]) -> MigrationShortfall? {
-        return nil // pendiente[M9#5]
+        let read = old.filter { $0.completed || $0.progress > 0 }
+        guard !read.isEmpty else { return nil }
+
+        // chapter numbers, or volumes if what was read has none (a negative number is «no number»)
+        func valid(_ number: Float?) -> Float? { number.flatMap { $0 >= 0 ? $0 : nil } }
+        let completed = read.filter(\.completed)
+        let byVolume = !(completed.isEmpty ? read : completed).contains { valid($0.chapter) != nil }
+        func number(_ entry: MigrationHistory.Entry) -> Float? { valid(byVolume ? entry.volume : entry.chapter) }
+
+        let there = newChapters.compactMap { valid(byVolume ? $0.volumeNumber : $0.chapterNumber) }
+        let highestRead = completed.compactMap(number).max()
+        // an unfinished chapter up to the highest completed one is taken as read
+        let unfinished = read.filter { !$0.completed }.compactMap(number).filter { $0 > highestRead ?? -1 }
+        let current = (unfinished + [highestRead].compactMap { $0 }).max()
+
+        guard let reaches = there.max(), let current else {
+            return .init(kind: .noMatch, reaches: there.max(), current: current, byVolume: byVolume)
+        }
+        if floor(reaches) < floor(current) {
+            return .init(kind: .endsBefore, reaches: reaches, current: current, byVolume: byVolume)
+        }
+        let unpaired = unfinished.filter { number in !there.contains { abs($0 - number) < 0.0001 } }
+        if let missing = unpaired.max() {
+            return .init(kind: .missingChapter, reaches: reaches, current: missing, byVolume: byVolume)
+        }
+        let plan = MigrationHistory.plan(old: old, newChapters: newChapters)
+        if plan.completed.isEmpty && plan.inProgress.isEmpty {
+            return .init(kind: .noMatch, reaches: reaches, current: current, byVolume: byVolume)
+        }
+        return nil
     }
 }
