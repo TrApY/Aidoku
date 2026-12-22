@@ -93,12 +93,13 @@ actor NotificationManager {
 
     /// By its series and its last chapter: the same news told twice replace each other, and newer ones don't hide them.
     static func identifier(_ summary: NewChaptersSummary) -> String {
-        "newChapters.\(summary.mangaIdentifier.sourceKey).\(summary.mangaIdentifier.mangaKey).\(Int(Date.now.timeIntervalSince1970))" // pendiente[P7#1]
+        "newChapters.\(summary.mangaIdentifier.sourceKey).\(summary.mangaIdentifier.mangaKey).\(summary.lastChapter)"
     }
 
     /// By the latest thing it tells.
     static func batchIdentifier(_ summaries: [NewChaptersSummary]) -> String {
-        "newChapters.batch.\(Int(Date.now.timeIntervalSince1970))" // pendiente[P7#2]
+        let latest = summaries.compactMap(\.fetchedAt).max().map(String.init)
+        return "newChapters.batch.\(latest ?? summaries.map(identifier).sorted().joined(separator: "|"))"
     }
 
     private static func sendNotification(

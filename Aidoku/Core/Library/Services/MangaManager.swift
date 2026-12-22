@@ -412,7 +412,9 @@ extension MangaManager {
                         }
                     )
                 }
-                await refresh() // pendiente[P7#3]
+                // never at the same time as a series read again by the check of new chapters (SUWA-50 D17); cancelled
+                // while it waits for its turn, it does nothing
+                try? await refreshEnvironment.writes.run(refresh)
                 libraryRefreshTask = nil
                 AppSettings.flags.libraryRefreshInProgress.reset()
             }
@@ -532,7 +534,9 @@ extension MangaManager {
 
         let isBackground = await environment.isInBackground()
         let notificationsEnabled = isBackground && environment.notifications.isEnabled()
-        let covered: Set<MangaIdentifier> = [] // pendiente[P7#4]
+        // the series of the Suwayomi servers are told by their own check, made now in case the system never gave it its
+        // task; this refresh says nothing of the ones that check answers for (SUWA-50 D17)
+        let covered = notificationsEnabled ? await environment.newChapters.run(.daily) : []
 
         // check if connected to wi-fi
         if
