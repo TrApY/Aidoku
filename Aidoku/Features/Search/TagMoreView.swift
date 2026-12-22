@@ -30,35 +30,32 @@ final class TagMoreModel: ObservableObject {
     /// Filter: the next page to ask. Local: how many of the list are shown.
     private var nextPage = 2
     private var shown = 0
-    private var task: Task<Void, Never>?
+    private var all: [TagSearchEntry] = []
+    /// The page's request lives here and holds nothing of the model, so releasing it cancels the request (A5).
+    private let tasks = TagSearchTasks()
+    private var current: Task<Void, Never>?
 
     init(kind: TagMoreKind, firstEntries: [TagSearchEntry], hasMore: Bool, pageSize: Int = 30) {
         self.kind = kind
         self.pageSize = pageSize
         switch kind {
             case .filter:
-                entries = firstEntries
+                entries = TagSearchEntry.unique(firstEntries)
                 self.hasMore = hasMore
-            case let .local(all):
+            case let .local(list):
+                all = TagSearchEntry.unique(list)
                 shown = min(pageSize, all.count)
                 entries = Array(all.prefix(shown))
                 self.hasMore = shown < all.count
         }
     }
 
-    deinit {
-        task?.cancel()
-    }
-
     /// Starts the next page and returns: the request belongs to the model's tasks, so closing the screen cancels it
     /// (A5). The view uses this one.
-    func startLoadMore() {}
-
-    /// The next page (does nothing if one is loading or there is no more).
-    func loadMore() async {
+    func startLoadMore() {
         guard hasMore, !isLoading else { return }
         switch kind {
-            case let .local(all):
+            case .local:
                 shown = min(shown + pageSize, all.count)
                 entries = Array(all.prefix(shown))
                 hasMore = shown < all.count
@@ -77,14 +74,20 @@ final class TagMoreModel: ObservableObject {
                         self?.fail()
                     }
                 }
-                task = loading
-                await loading.value
+                tasks.add(loading)
+                current = loading
         }
+    }
+
+    /// The next page, waiting for it (tests).
+    func loadMore() async {
+        startLoadMore()
+        await current?.value
     }
 
     private func append(_ page: SuwayomiTagPage) {
         let known = Set(entries.map(\.id))
-        entries += page.entries.map(TagSearchEntry.init).filter { !known.contains($0.id) }
+        entries += TagSearchEntry.unique(page.entries.map(TagSearchEntry.init)).filter { !known.contains($0.id) }
         hasMore = page.hasNextPage
         nextPage += 1
         isLoading = false
@@ -96,7 +99,7 @@ final class TagMoreModel: ObservableObject {
     }
 
     func cancel() {
-        task?.cancel()
+        tasks.cancelAll()
         isLoading = false
     }
 }
@@ -133,7 +136,7 @@ struct TagMoreView: View {
                     card(entry)
                         .onAppear {
                             if entry.id == model.entries.last?.id {
-                                Task { await model.loadMore() }
+                                model.startLoadMore()
                             }
                         }
                 }
@@ -148,7 +151,7 @@ struct TagMoreView: View {
                     Text(NSLocalizedString("SEARCH_SOURCE_NO_RESPONSE"))
                         .foregroundStyle(.secondary)
                     Button(NSLocalizedString("RETRY")) {
-                        Task { await model.loadMore() }
+                        model.startLoadMore()
                     }
                     .buttonStyle(.bordered)
                 }

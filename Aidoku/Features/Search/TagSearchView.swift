@@ -64,7 +64,7 @@ struct TagSearchRow: Identifiable, Equatable, Sendable {
 
 /// The tasks of a screen: they are cancelled when the screen is gone (the owner is released), not when it is
 /// only covered by another one (R7).
-private final class TagSearchTasks {
+final class TagSearchTasks {
     private var tasks: [Task<Void, Never>] = []
 
     func add(_ task: Task<Void, Never>) {
@@ -77,6 +77,35 @@ private final class TagSearchTasks {
 
     deinit {
         tasks.forEach { $0.cancel() }
+    }
+}
+
+/// The filter reads of a screen, by connection, that can all be cancelled from the handler of the task that waits
+/// for them (A5).
+private final class FilterReads: @unchecked Sendable {
+    typealias Read = Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>
+    private let lock = NSLock()
+    private var reads: [String: Read] = [:]
+
+    func read(for parentKey: String, make: () -> Read) -> Read {
+        lock.withLock {
+            if let read = reads[parentKey] { return read }
+            let read = make()
+            reads[parentKey] = read
+            return read
+        }
+    }
+
+    func cancelAll() {
+        lock.withLock { reads.values.forEach { $0.cancel() } }
+    }
+}
+
+extension TagSearchEntry {
+    /// The same manga twice in a page would repeat an id in a `ForEach`: the first one stays (A12).
+    static func unique(_ entries: [TagSearchEntry]) -> [TagSearchEntry] {
+        var seen = Set<String>()
+        return entries.filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -135,24 +164,26 @@ final class TagSearchModel: ObservableObject {
             if Task.isCancelled { return }
             let library = Self.libraryState(tag: tag, manga: manga, preview: preview)
             await self?.update(Self.libraryRowId, library.state, more: library.all.map { .local($0) })
-            // one read of the filters per connection, valid while the screen lives (R4)
-            var filters: [String: Task<Result<[String: [SuwayomiSourceFilter]], Error>, Never>] = [:]
-            for source in ordered where filters[source.parentKey] == nil {
-                let api = apiFor(source.parentKey)
-                filters[source.parentKey] = Task { await Result { try await api.loadFilters() } }
-            }
-            await withTaskGroup(of: Void.self) { group in
-                for source in ordered {
-                    guard let read = filters[source.parentKey] else { continue }
-                    let api = apiFor(source.parentKey)
-                    group.addTask { [weak self] in
-                        if let outcome = await Self.search(tag: tag, source: source, filters: read, api: api, preview: preview) {
-                            await self?.update(source.key, outcome.state, more: outcome.more)
+            // one read of the filters per connection, valid while the screen lives (R4); a cancellation of this task
+            // reaches them (A5)
+            let reads = FilterReads()
+            await withTaskCancellationHandler {
+                await withTaskGroup(of: Void.self) { group in
+                    for source in ordered {
+                        let api = apiFor(source.parentKey)
+                        let read = reads.read(for: source.parentKey) {
+                            Task { await Result { try await api.loadFilters() } }
+                        }
+                        group.addTask { [weak self] in
+                            if let outcome = await Self.search(tag: tag, source: source, filters: read, api: api, preview: preview) {
+                                await self?.update(source.key, outcome.state, more: outcome.more)
+                            }
                         }
                     }
                 }
+            } onCancel: {
+                reads.cancelAll()
             }
-            for task in filters.values { task.cancel() }
         })
     }
 
@@ -194,9 +225,9 @@ final class TagSearchModel: ObservableObject {
     private nonisolated static func libraryState(
         tag: String, manga: [AidokuRunner.Manga], preview: Int
     ) -> (state: TagSearchRowState, all: [TagSearchEntry]?) {
-        let entries = manga
+        let entries = TagSearchEntry.unique(manga
             .filter { ($0.tags ?? []).contains { SuwayomiGenres.same($0, tag) } }
-            .map { TagSearchEntry(sourceKey: $0.sourceKey, key: $0.key, title: $0.title, cover: $0.cover, inLibrary: true) }
+            .map { TagSearchEntry(sourceKey: $0.sourceKey, key: $0.key, title: $0.title, cover: $0.cover, inLibrary: true) })
         guard !entries.isEmpty else { return (.noResults, nil) }
         return (.library(Array(entries.prefix(preview)), hasMore: entries.count > preview), entries)
     }
@@ -223,15 +254,16 @@ final class TagSearchModel: ObservableObject {
             switch SuwayomiTagPlan.make(tag: tag, filters: all[source.serverSourceId] ?? []) {
                 case let .filter(change):
                     let page = try await api.fetch(serverSourceId: source.serverSourceId, change: change, page: 1)
-                    if page.entries.isEmpty { return Outcome(state: .noResults) }
+                    let entries = TagSearchEntry.unique(page.entries.map(TagSearchEntry.init))
+                    if entries.isEmpty { return Outcome(state: .noResults) }
                     return Outcome(
-                        state: .byFilter(page.entries.map(TagSearchEntry.init), hasMore: page.hasNextPage),
+                        state: .byFilter(entries, hasMore: page.hasNextPage),
                         more: .filter(serverSourceId: source.serverSourceId, change: change, api: api)
                     )
                 case let .unmatched(hasGenreFilter):
                     let known = try await api.known(serverSourceId: source.serverSourceId, tag: tag)
                     if known.isEmpty { return Outcome(state: hasGenreFilter ? .noTag : .unsupported) }
-                    let all = known.map(TagSearchEntry.init)
+                    let all = TagSearchEntry.unique(known.map(TagSearchEntry.init))
                     return Outcome(state: .known(Array(all.prefix(preview)), hasMore: all.count > preview), more: .local(all))
             }
         } catch {
