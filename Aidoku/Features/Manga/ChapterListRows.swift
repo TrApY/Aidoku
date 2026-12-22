@@ -36,7 +36,21 @@ struct ChapterListRow: Identifiable, Equatable {
     }
 
     static func rows(_ chapters: [AidokuRunner.Chapter], catalog: ChapterGaps.Catalog, showsGaps: Bool) -> [Self] {
-        return chapters.enumerated().map { .init(content: .chapter($1, index: $0)) } // pendiente[P12#5]
+        var rows: [Self] = []
+        // each range that lacks is told once, whatever the order: by its first number
+        var told: Set<Int> = []
+        var previous: Float?
+        for (index, chapter) in chapters.enumerated() {
+            if showsGaps, ChapterGaps.whole(chapter.chapterNumber) != nil {
+                let ranges = catalog.gap(from: previous, to: chapter.chapterNumber)?.ranges.filter { told.insert($0.lowerBound).inserted }
+                if let ranges, !ranges.isEmpty {
+                    rows.append(.init(content: .gap(.init(ranges: ranges))))
+                }
+                previous = chapter.chapterNumber
+            }
+            rows.append(.init(content: .chapter(chapter, index: index)))
+        }
+        return rows
     }
 }
 

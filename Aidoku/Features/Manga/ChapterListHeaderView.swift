@@ -115,7 +115,9 @@ struct ChapterListHeaderView: View {
         } else {
             String(format: NSLocalizedString("%i_CHAPTERS"), chapterCount).lowercased()
         }
-        return chapters // pendiente[P12#4]
+        guard missingCount > 0 else { return chapters }
+        let missing = missingCount == 1 ? NSLocalizedString("MISSING_ONE") : String(format: NSLocalizedString("MISSING_%i"), missingCount)
+        return "\(chapters) · \(missing.lowercased())"
     }
 
     var menu: some View {
