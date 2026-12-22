@@ -53,7 +53,11 @@ enum MigrationStep: Equatable, Sendable {
 enum MigrationFlow {
     /// The step after a round. `asked`: «migrate anyway?» was already answered.
     static func next(report: MigrationReport, mode: MigrationMode, policy: MigrationShortfallPolicy, asked: Bool) -> MigrationStep {
-        return .close // pendiente[M13#18]
+        guard !report.failures.isEmpty else { return .close }
+        if policy == .ask, !asked, !report.shortfalls.isEmpty {
+            return .notice(question(report.shortfalls, mode: mode))
+        }
+        return .notice(notMigrated(report.failures, mode: mode))
     }
 
     /// The step after a button of the notice.
@@ -83,7 +87,7 @@ enum MigrationFlow {
 
     /// The forced screen has no close button: it gets a way out if there is nothing to migrate, or after a failure.
     static func showsExit(mode: MigrationMode, isLoading: Bool, matchedCount: Int, hasFailed: Bool) -> Bool {
-        false // pendiente[M13#19]
+        mode == .forced && !isLoading && (matchedCount < 1 || hasFailed)
     }
 }
 

@@ -795,7 +795,11 @@ extension MangaManager {
         environment: MigrationEnvironment = .live,
         onFailure: (MigrationFailure.Reason) -> Void = { _ in }
     ) async -> (AidokuRunner.Manga, AidokuRunner.Manga)? {
-         // pendiente[M13#7]
+        // before the first write (SUWA-53 M1): without chapters there is nowhere to take what was read
+        guard !newChapters.isEmpty else {
+            onFailure(.noChapters)
+            return nil
+        }
          // pendiente[M9#8]
         // keep the original = add the new entry next to it (the old «copy»); otherwise replace it
         let copy = options.keepOriginal
@@ -959,10 +963,15 @@ extension MangaManager {
         do {
             let updated = try await source.getMangaUpdate(manga: manga, needsDetails: true, needsChapters: chapters == nil)
             let newChapters = chapters ?? updated.chapters ?? []
-            return .init(manga: updated, chapters: newChapters, sourceName: source.name) // pendiente[M13#14]
+            return .init(
+                manga: updated,
+                chapters: newChapters,
+                sourceName: source.name,
+                failure: newChapters.isEmpty ? .noChapters : nil
+            )
         } catch {
             LogManager.logger.error("Migration: unable to read \(manga.identifier): \(error)")
-            return .init(manga: manga, chapters: chapters ?? [], sourceName: source.name) // pendiente[M13#15]
+            return .init(manga: manga, sourceName: source.name, failure: .noResponse)
         }
     }
 }
