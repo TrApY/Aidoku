@@ -159,16 +159,20 @@ actor NewChaptersCheck {
     /// After telling: reads again the series that wait for it, and asks for the download ahead of what was written in
     /// the background. The reading, in one turn: two runs at once never read, nor count a failure, twice.
     private func catchUp(_ connections: [Connection], trigger: NewChaptersTrigger, answered: Set<String>, firstReading: Int) async {
-         // pendiente[G1#1]
+        if trigger == .daily {
+            // it reads nothing again, and has `libraryWrites`: it does not ask for the turn
+            await downloadAhead(connections)
+            return
+        }
         let hasWork = connections.contains { connection in
             guard let state = state(of: connection.key) else { return false }
-            return (trigger != .daily && !state.pending.isEmpty) || (trigger != .background && !state.ahead.isEmpty) // pendiente[G1#2]
+            return !state.pending.isEmpty || (trigger == .opening && !state.ahead.isEmpty)
         }
         guard hasWork else { return }
         try? await readingTurn.run { [self] in
             await readingStarted()
-            if trigger != .daily { await reread(connections, trigger: trigger, answered: answered, firstReading: firstReading) } // pendiente[G1#3]
-            if trigger != .background { // pendiente[G1#4]
+            await reread(connections, trigger: trigger, answered: answered, firstReading: firstReading)
+            if trigger == .opening {
                 await downloadAhead(connections)
             }
             await readingEnded()
