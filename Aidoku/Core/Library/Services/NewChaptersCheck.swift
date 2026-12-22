@@ -150,7 +150,7 @@ actor NewChaptersCheck {
             }
             answered.forEach(persist)
         }
-        if trigger != .daily { await reread(connections, trigger: trigger, answered: answered, firstReading: readings + 1) } // pendiente[A#3]
+        await catchUp(connections, trigger: trigger, answered: answered, firstReading: firstReading)
         return covered
     }
 
@@ -389,7 +389,9 @@ actor NewChaptersCheck {
                 guard let outcome else { throw SourceError.message("NO_CHAPTERS") } // an empty list writes nothing
                 if outcome.newChapterCount > 0 {
                     newChapters = true
-                    if trigger == .opening { await environment.ensureAhead(manga) } // pendiente[A#4]
+                    // kept until it is asked for, which in the background is never now
+                    states[connection]?.ahead.insert(id)
+                    persist(connection)
                 }
             } catch {
                 if Task.isCancelled || error is CancellationError { return .stopped }
@@ -401,7 +403,9 @@ actor NewChaptersCheck {
             }
         }
         finish(id, connection: connection, stamp: stamp)
-         // pendiente[A#5]
+        if trigger == .opening, newChapters {
+            await downloadAhead(id, entries, connection: connection)
+        }
         return .written(newChapters: newChapters)
     }
 

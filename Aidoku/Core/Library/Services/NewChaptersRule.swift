@@ -77,7 +77,7 @@ extension NewChaptersState {
         seen = try values.decode([Int: Int].self, forKey: .seen)
         known = try values.decode(Set<Int>.self, forKey: .known)
         pending = try values.decode([Int: Pending].self, forKey: .pending)
-        ahead = try values.decode(Set<Int>.self, forKey: .ahead) // pendiente[A#1]
+        ahead = try values.decodeIfPresent(Set<Int>.self, forKey: .ahead) ?? [] // saved before it existed
     }
 }
 
@@ -111,7 +111,7 @@ enum NewChaptersRule {
         state.known = answer.library.intersection(series.keys)
         if let previous, previous.address == address {
             state.pending = previous.pending
-             // pendiente[A#2]
+            state.ahead = previous.ahead
         }
         for id in state.known where series[id]?.skipped == false {
             state.putOff(id, .seeded)
