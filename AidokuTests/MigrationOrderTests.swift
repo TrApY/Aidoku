@@ -78,6 +78,103 @@ extension MigrationEffectsTests {
             await world.cleanUp([old, new])
         }
 
+        /// SUWA-53 R1, C3: the destination was stored out of the library, with things of its own.
+        @Test func keepingTheOriginalAMigrationThatIsNotSavedLeavesAStoredDestinationAsItWas() async {
+            await world.add(old)
+            let (oldId, newId, sort) = (old.identifier, new.identifier, world.sort)
+            await store(new)
+            await CoreDataManager.shared.container.performBackgroundTask { context in
+                CoreDataManager.shared.getManga(mangaId: oldId, context: context)?.chapterFlags = Int16(ChapterSortMemory.flags(sort, into: 0))
+                CoreDataManager.shared.setChapters(MigrationWorld.chapters("n", 1...4), mangaId: newId, context: context)
+                CoreDataManager.shared.setProgress(
+                    7, chapterId: .init(sourceKey: newId.sourceKey, mangaKey: newId.mangaKey, chapterKey: "n3"), totalPages: 20, context: context
+                )
+                try? context.save()
+            }
+            await DataRepositories.shared.tracks.add(TrackItem(
+                id: "propio", trackerId: "s53.otro", mangaId: newId, title: "Propio", chapterOffset: 0
+            ))
+            DownloadAheadSetting.set(3, for: newId)
+            defer { DownloadAheadSetting.set(0, for: newId) }
+
+            let conflict = ConflictingLookup(tracker: world.tracker, conflicting: newId)
+            let result = await MangaManager.migrate(
+                options: .init(keepOriginal: true), from: old, to: new, withChapters: newChapters, environment: environment(lookup: conflict)
+            )
+            #expect(conflict.fired)
+            #expect(result == nil)
+            #expect(await objects(newId) == [1, 0]) // stored, and out of the library
+            #expect(await DataRepositories.shared.chapters.chapters(of: newId).map(\.key) == ["n4", "n3", "n2", "n1"])
+            #expect(await world.state(new).history == ["n3": 7])
+            #expect(await DataRepositories.shared.tracks.items(of: newId).map(\.id) == ["propio"])
+            #expect(DownloadAheadSetting.get(for: newId) == 3)
+            #expect(await world.state(old) == world.untouched(old))
+            await DataRepositories.shared.tracks.remove(trackerId: "s53.otro", manga: newId)
+            await world.cleanUp([old, new])
+        }
+
+        // MARK: Two originals with the same destination (SUWA-53 R1, C4)
+
+        /// Holds the transaction that gets here first until another one gets here too, or for a second: with the two of
+        /// them inside, neither sees the destination the other stores.
+        private final class Meeting: @unchecked Sendable {
+            private let lock = NSLock()
+            private var arrived = 0
+            private let another = DispatchSemaphore(value: 0)
+            private(set) var met = false
+
+            func arrive() {
+                let isFirst = lock.withLock {
+                    arrived += 1
+                    return arrived == 1
+                }
+                if isFirst {
+                    let found = another.wait(timeout: .now() + 1) == .success
+                    lock.withLock { met = found }
+                } else {
+                    another.signal()
+                }
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func twoOriginalsWithTheSameDestinationLeaveOne(keepOriginal: Bool) async {
+            let others = (1...3).map { world.manga("antigua\($0)", "\($0)") }
+            let another = world.manga("nueva", "9")
+            for manga in others { await world.add(manga) }
+            let meeting = Meeting()
+            var environment = world.environment(["nueva": { manga in MigrationWorld.chapters("n\(manga.key)-", 1...4) }])
+            let tracker = world.tracker
+            environment.trackerLookup = { id in
+                meeting.arrive()
+                return id == tracker.id ? tracker : nil
+            }
+            let report = await MangaManager.shared.migrate(
+                options: .init(keepOriginal: keepOriginal), fromSeries: [others[0], others[1]],
+                toSeries: [others[0].identifier: new, others[1].identifier: new],
+                environment: environment
+            )
+            #expect(Set(report.migrated.map(\.from.identifier)) == Set(others[0...1].map(\.identifier)))
+            #expect(report.failures.isEmpty)
+            #expect(!meeting.met)
+            #expect(await objects(new.identifier) == [1, 1])
+            #expect(await world.state(new).history == ["n2-1": -1, "n2-2": 4])
+            // with different ones they still go at once
+            let atOnce = Meeting()
+            environment.trackerLookup = { id in
+                atOnce.arrive()
+                return id == tracker.id ? tracker : nil
+            }
+            if !keepOriginal { await world.add(others[0]) }
+            await MangaManager.shared.migrate(
+                options: .init(keepOriginal: keepOriginal), fromSeries: [others[0], others[2]],
+                toSeries: [others[0].identifier: new, others[2].identifier: another],
+                environment: environment
+            )
+            #expect(atOnce.met)
+            for _ in 0..<2 { await world.cleanUp(others + [new, another]) } // twice: a repeated one would stay behind
+        }
+
         // MARK: M5
 
         private let inLibrary = Data(#"{"data":{"manga":{"inLibrary":true}}}"#.utf8)

@@ -260,6 +260,15 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
         }
     }
 
+    func removeEntry(_ id: MangaIdentifier) async -> Bool {
+        await container.performBackgroundTask { context in
+            if let entry = CoreDataManager.shared.getLibraryManga(mangaId: id, context: context) {
+                context.delete(entry)
+            }
+            return context.saveLogging("Failed to take manga out of the library")
+        }
+    }
+
     func remove(_ ids: [MangaIdentifier]) async -> LibraryRemovalResult {
         await container.performBackgroundTask { context in
             var flags: [MangaIdentifier: Int] = [:]

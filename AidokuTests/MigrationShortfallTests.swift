@@ -51,6 +51,27 @@ struct MigrationShortfallRuleTests {
         #expect(MigrationShortfall.check(old: read(1...11) + read(13...200) + [half(12)], newChapters: chapters([1, 200])) == nil)
     }
 
+    /// SUWA-53 R1, C2: by the same pairing the migration uses, which looks at the volume too.
+    @Test func theUnfinishedChapterIsThereInAnotherVolume() {
+        func inVolume(_ volume: Float?, _ number: Float = 300) -> MigrationHistory.Entry {
+            .init(chapter: number, volume: volume, completed: false, progress: 12, total: 40)
+        }
+        func there(_ volume: Float?) -> [AidokuRunner.Chapter] {
+            chapters(1...299) + [.init(key: "c300", chapterNumber: 300, volumeNumber: volume)]
+        }
+        let old = read(1...299) + [inVolume(30)]
+        #expect(MigrationHistory.plan(old: old, newChapters: there(31)).inProgress.isEmpty) // its page would be lost
+        #expect(MigrationShortfall.check(old: old, newChapters: there(31)) == .init(kind: .missingChapter, reaches: 300, current: 300))
+        // the same volume, or one of the two without it: it is that one
+        #expect(MigrationShortfall.check(old: old, newChapters: there(30)) == nil)
+        #expect(MigrationShortfall.check(old: old, newChapters: there(nil)) == nil)
+        #expect(MigrationShortfall.check(old: read(1...299) + [inVolume(nil)], newChapters: there(31)) == nil)
+        // two of them, and only one is there
+        #expect(MigrationShortfall.check(old: old + [inVolume(31)], newChapters: there(31))?.kind == .missingChapter)
+        // two with that number that go to the same one: none is missing
+        #expect(MigrationShortfall.check(old: old + [inVolume(nil)], newChapters: there(30)) == nil)
+    }
+
     @Test func decimalsAreComparedByTheirWholePart() {
         let old = read(1...300) + [.init(chapter: 300.5, completed: true)]
         #expect(MigrationShortfall.check(old: old, newChapters: chapters(1...300)) == nil)

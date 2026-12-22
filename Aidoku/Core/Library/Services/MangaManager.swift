@@ -765,6 +765,30 @@ extension MangaManager {
             }
         )
 
+        @Sendable func migrateOne(_ oldManga: AidokuRunner.Manga) async -> MigrationReport {
+            let id = oldManga.identifier
+            guard let details = newDetails[id] else { return .init() }
+
+            var reason = details.failure
+            if reason == nil {
+                let migrated = await Self.migrate(
+                    options: options,
+                    from: oldManga,
+                    to: details.manga,
+                    withChapters: details.chapters,
+                    allowShortfall: allowShortfall,
+                    environment: environment,
+                    onFailure: { reason = $0 }
+                )
+                if let migrated {
+                    return .init(migrated: [.init(from: migrated.0, to: migrated.1)])
+                }
+            }
+            return .init(failures: [
+                .init(series: oldManga, destination: details.manga, sourceName: details.sourceName, reason: reason ?? .notSaved)
+            ])
+        }
+
         var report = await withTaskGroup(of: MigrationReport.self) { group in
             let batchSize = 10
             var counter = fromSeries.count
@@ -773,30 +797,12 @@ extension MangaManager {
             for i in stride(from: 0, to: fromSeries.count, by: batchSize) {
                 let batch = Array(fromSeries[i..<min(i + batchSize, fromSeries.count)])
 
+                // the ones with the same destination go one after another: at once, none sees what the others stored, and
+                // the destination ends up there twice
+                var waiting: [MangaIdentifier: [AidokuRunner.Manga]] = [:]
                 for oldManga in batch {
-                    group.addTask {
-                        let id = oldManga.identifier
-                        guard let details = newDetails[id] else { return .init() }
-
-                        var reason = details.failure
-                        if reason == nil {
-                            let migrated = await Self.migrate(
-                                options: options,
-                                from: oldManga,
-                                to: details.manga,
-                                withChapters: details.chapters,
-                                allowShortfall: allowShortfall,
-                                environment: environment,
-                                onFailure: { reason = $0 }
-                            )
-                            if let migrated {
-                                return .init(migrated: [.init(from: migrated.0, to: migrated.1)])
-                            }
-                        }
-                        return .init(failures: [
-                            .init(series: oldManga, destination: details.manga, sourceName: details.sourceName, reason: reason ?? .notSaved)
-                        ])
-                    }
+                     // pendiente[B#2]
+                    group.addTask { await migrateOne(oldManga) }
                 }
 
                 for await result in group {
@@ -805,6 +811,11 @@ extension MangaManager {
                         progressReport(Float(counter) / Float(fromSeries.count * 2))
                     }
                     report.add(result)
+                    if let destination = result.migrated.first?.to.identifier ?? result.failures.first?.destination.identifier,
+                       let next = waiting[destination]?.first {
+                        waiting[destination]?.removeFirst()
+                        group.addTask { await migrateOne(next) }
+                    }
                     // the enhanced trackers are bound with the server work, after the migration
                     if !options.keepOriginal {
                         for migrated in result.migrated {
@@ -871,11 +882,14 @@ extension MangaManager {
         let copy = options.keepOriginal
         // was the new entry already in the library (it keeps its own categories)
         var newWasInLibrary = false
+        // or stored out of it, with what it had
+        var newWasStored = false
         // add new item to library if copying
         if copy {
             // stored is not in the library (SUWA-53 M8)
             let inLibrary = await DataRepositories.shared.library.contains(newManga.identifier)
             newWasInLibrary = inLibrary
+            newWasStored = await DataRepositories.shared.manga.contains(newManga.identifier)
             if !inLibrary {
                 // the enhanced trackers are bound once the history is carried over
                 await MangaManager.shared.addToLibrary(
@@ -922,7 +936,17 @@ extension MangaManager {
         if result == nil {
             // the new entry was added just for this (SUWA-53 M7)
             if copy && !newWasInLibrary {
-                await MangaManager.shared.removeFromLibrary(mangaId: newManga.identifier)
+                newWasStored = false // pendiente[B#3]
+                if newWasStored {
+                    // it goes back to where it was, with its chapters, its tracks and its download ahead
+                    await DataRepositories.shared.library.removeEntry(newManga.identifier)
+                    await MainActor.run {
+                        NotificationCenter.default.post(name: .removeFromLibrary, object: newManga.identifier)
+                        NotificationCenter.default.post(name: .updateLibrary, object: nil)
+                    }
+                } else {
+                    await MangaManager.shared.removeFromLibrary(mangaId: newManga.identifier)
+                }
             }
             onFailure(.notSaved)
         }

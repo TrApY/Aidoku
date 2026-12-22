@@ -41,8 +41,8 @@ struct MigrationShortfall: Equatable, Sendable {
         let there = newChapters.compactMap { valid(byVolume ? $0.volumeNumber : $0.chapterNumber) }
         let highestRead = completed.compactMap(number).max()
         // an unfinished chapter up to the highest completed one is taken as read
-        let unfinished = read.filter { !$0.completed }.compactMap(number).filter { $0 > highestRead ?? -1 }
-        let current = (unfinished + [highestRead].compactMap { $0 }).max()
+        let unfinished = read.filter { entry in !entry.completed && number(entry).map { $0 > highestRead ?? -1 } == true }
+        let current = (unfinished.compactMap(number) + [highestRead].compactMap { $0 }).max()
 
         guard let reaches = there.max(), let current else {
             return .init(kind: .noMatch, reaches: there.max(), current: current, byVolume: byVolume)
@@ -50,8 +50,9 @@ struct MigrationShortfall: Equatable, Sendable {
         if floor(reaches) < floor(current) {
             return .init(kind: .endsBefore, reaches: reaches, current: current, byVolume: byVolume)
         }
-        let unpaired = unfinished.filter { number in !there.contains { abs($0 - number) < 0.0001 } }
-        if let missing = unpaired.max() {
+        // as the migration pairs it: the same number in another volume is another chapter
+        let unpaired = unfinished.filter { entry in !there.contains { abs($0 - (number(entry) ?? -1)) < 0.0001 } } // pendiente[B#1]
+        if let missing = unpaired.compactMap(number).max() {
             return .init(kind: .missingChapter, reaches: reaches, current: missing, byVolume: byVolume)
         }
         let plan = MigrationHistory.plan(old: old, newChapters: newChapters)
