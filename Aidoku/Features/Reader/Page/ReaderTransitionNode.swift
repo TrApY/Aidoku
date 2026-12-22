@@ -148,7 +148,23 @@ class ReaderTransitionNode: ASDisplayNode {
 
     func setGap(_ gap: ChapterGaps.Gap?) {
         guard transition.to != nil else { return }
-        if true { return } // pendiente[P11#2]
+        for (shortTitle, title) in zip(shortTitleNodes, [topChapterTitleTextNode, bottomChapterTitleTextNode]) {
+            shortTitle.attributedText = title.attributedText
+        }
+        for (form, node) in gapTextNodes {
+            let text = switch form {
+                case .full: gap?.text
+                case .short: gap?.shortText
+                case .count: gap.map { String($0.count) }
+            }
+            node.attributedText = text.map {
+                NSAttributedString(
+                    string: $0,
+                    attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: fontSize)]
+                )
+            }
+        }
+        setNeedsLayout()
     }
 
     override func layout() {
