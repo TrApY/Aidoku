@@ -54,6 +54,10 @@ enum SuwayomiConnectionSettings {
             defaults.set(values.username, forKey: "\(key).login.username")
             defaults.set(values.password, forKey: "\(key).login.password")
         }
+        if old.server != server || old.username != values.username {
+            // what was discarded belongs to the other server (SUWA-45 A7)
+            SuwayomiDiscardStore.connectionChanged(key)
+        }
         if old.server != server || old.username != values.username || old.password != values.password {
             for suffix in ["cookie", "token", "refreshToken"] {
                 defaults.removeObject(forKey: "\(key).\(suffix)")

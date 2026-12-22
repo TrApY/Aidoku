@@ -368,6 +368,7 @@ final class SuwayomiDiscardStore: ObservableObject {
     private let api: SuwayomiRecsDiscards
     private let cacheFile: URL?
     private let now: () -> Date
+    private let appLibrary: AppLibrary
     private var confirmed: [Int: SuwayomiDiscard] = [:]
     private var pending: [Int: Intent] = [:]
     private var normalizedTitles: Set<String> = []
@@ -377,6 +378,7 @@ final class SuwayomiDiscardStore: ObservableObject {
     private var writeEpoch = 0
     private var lastWrite: [Int: Int] = [:]
     private var lastRead: Date?
+    private static let libraryBatch = 200
 
     private(set) static var stores: [String: SuwayomiDiscardStore] = [:]
 
@@ -385,7 +387,7 @@ final class SuwayomiDiscardStore: ObservableObject {
         if let store = stores[parentKey] { return store }
         let store = SuwayomiDiscardStore(
             parentKey: parentKey,
-            cacheDirectory: FileManager.default.cachesDirectory.appendingPathComponent("SuwayomiRecs", isDirectory: true)
+            cacheDirectory: defaultCacheDirectory
         )
         stores[parentKey] = store
         return store
@@ -397,7 +399,29 @@ final class SuwayomiDiscardStore: ObservableObject {
     }
 
     /// The address or the user of a connection changed (A7): what was hidden belongs to another server.
-    static func connectionChanged(_ parentKey: String) {}
+    nonisolated static func connectionChanged(_ parentKey: String) {
+        try? FileManager.default.removeItem(at: copyFile(parentKey: parentKey, directory: defaultCacheDirectory))
+        Task { @MainActor in stores[parentKey]?.reset() }
+    }
+
+    private nonisolated static var defaultCacheDirectory: URL {
+        FileManager.default.cachesDirectory.appendingPathComponent("SuwayomiRecs", isDirectory: true)
+    }
+
+    private nonisolated static func copyFile(parentKey: String, directory: URL) -> URL {
+        directory.appendingPathComponent("discards-\(parentKey.directoryName).json")
+    }
+
+    /// Forgets everything: the store and its copy (the discards were of another server).
+    func reset() {
+        confirmed = [:]
+        pending = [:]
+        generation = [:]
+        lastWrite = [:]
+        lastRead = nil
+        if let cacheFile { try? FileManager.default.removeItem(at: cacheFile) }
+        publish()
+    }
 
     /// The manga of `ids` that are in the app's library; nil while it can't be read (A2).
     typealias AppLibrary = @Sendable ([MangaIdentifier]) async -> Set<MangaIdentifier>?
@@ -412,8 +436,9 @@ final class SuwayomiDiscardStore: ObservableObject {
         appLibrary: @escaping AppLibrary = { await DataRepositories.shared.library.contained(in: $0) }
     ) {
         self.api = SuwayomiRecsDiscards(parentKey: parentKey, transport: transport, deadline: deadline)
-        self.cacheFile = cacheDirectory?.appendingPathComponent("discards-\(parentKey.directoryName).json")
+        self.cacheFile = cacheDirectory.map { Self.copyFile(parentKey: parentKey, directory: $0) }
         self.now = now
+        self.appLibrary = appLibrary
         if
             let cacheFile, let data = try? Data(contentsOf: cacheFile),
             let stored = try? JSONDecoder().decode([SuwayomiDiscard].self, from: data)
@@ -461,16 +486,30 @@ final class SuwayomiDiscardStore: ObservableObject {
         saveCopy()
         publish()
 
-        let candidates = confirmed.keys.filter { pending[$0] == nil }.sorted()
-        guard
-            !candidates.isEmpty,
-            let inLibrary = try? await api.inLibrary(ids: Array(candidates.prefix(200))),
-            !inLibrary.isEmpty
-        else { return }
+        await dropLibraryOnes(readToken: readToken)
+    }
+
+    /// R14 corrected (A2): a discard goes when the manga is in the library of the server AND in the app's, and the
+    /// discard wasn't written after this read began. In batches of 200, with no cap. Until the app's library
+    /// can be read nothing is dropped.
+    private func dropLibraryOnes(readToken: Int) async {
+        let candidates = confirmed.keys.filter { pending[$0] == nil && (lastWrite[$0] ?? 0) <= readToken }.sorted()
         var deletions: [Task<Bool, Never>] = []
-        for id in inLibrary.sorted() where pending[id] == nil {
-            confirmed[id] = nil
-            deletions.append(enqueue(id, .restore))
+        for start in stride(from: 0, to: candidates.count, by: Self.libraryBatch) {
+            let batch = Array(candidates[start..<min(start + Self.libraryBatch, candidates.count)])
+            guard let onServer = try? await api.inLibrary(ids: batch).intersection(batch), !onServer.isEmpty else { continue }
+            let identifiers = onServer.sorted().compactMap { id in
+                confirmed[id]?.sourceId.map {
+                    (id, MangaIdentifier(sourceKey: SuwayomiServerSourceConfig.key(parentKey: api.parentKey, serverSourceId: $0), mangaKey: "\(id)"))
+                }
+            }
+            guard let inApp = await appLibrary(identifiers.map(\.1)) else { break }
+            // the answers took time: whatever was written meanwhile stays
+            for (id, identifier) in identifiers where inApp.contains(identifier) {
+                guard pending[id] == nil, (lastWrite[id] ?? 0) <= readToken, confirmed[id] != nil else { continue }
+                confirmed[id] = nil
+                deletions.append(enqueue(id, .restore))
+            }
         }
         saveCopy()
         publish()

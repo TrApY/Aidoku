@@ -119,6 +119,10 @@ import Testing
         let name = "suwa45-b1-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name) ?? .standard
         defaults.removePersistentDomain(forName: name)
+        // the connection as it was saved before (not through `save`, which would also announce a change)
+        defaults.set("https://uno.example:4567", forKey: "\(key).server")
+        defaults.set("a", forKey: "\(key).login.username")
+        defaults.set("x", forKey: "\(key).login.password")
         return defaults
     }
 
@@ -140,7 +144,6 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("discards-b1-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let defaults = defaults()
-        SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "a", password: "x"), key: key, defaults: defaults)
         let store = await savedStore(directory: directory)
         #expect(store.count == 1)
         #expect(copies(directory).count == 1)
@@ -159,7 +162,6 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("discards-b2-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let defaults = defaults()
-        SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "a", password: "x"), key: key, defaults: defaults)
         let store = await savedStore(directory: directory)
         SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "b", password: "x"), key: key, defaults: defaults)
         try await eventually("the store is empty") { store.count == 0 }
