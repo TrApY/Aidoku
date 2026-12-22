@@ -186,9 +186,10 @@ final class ForYouViewModel: ObservableObject {
         noticeTask?.cancel()
         self.notice = notice
         guard notice != nil else { return }
-        let nanoseconds = UInt64(noticeDuration * 1_000_000_000)
+        let seconds = noticeDuration
+        let sleep = sleep
         noticeTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            await sleep(seconds)
             guard !Task.isCancelled else { return }
             self?.notice = nil
         }

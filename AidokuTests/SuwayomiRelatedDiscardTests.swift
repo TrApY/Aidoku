@@ -122,12 +122,12 @@ import Testing
         server.respond("SuwaDiscardList", .success(DiscardFixture.listAnswer([])))
         await store.refresh()
         #expect(server.count("SuwaDiscardList") == 2)
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
         // a failed read keeps what there is
         now += 61
         server.respond("SuwaDiscardList", .failure(URLError(.timedOut)))
         await store.refresh()
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     // MARK: D8

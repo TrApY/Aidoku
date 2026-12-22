@@ -316,7 +316,7 @@ enum DiscardFixture {
         let store = store()
         #expect(await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos) == false)
         #expect(!store.isDiscarded(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos))
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     @Test func aSaveWithErrorsInAnHttp200GivesTheMangaBack() async {
@@ -325,7 +325,7 @@ enum DiscardFixture {
         server.respond("SuwaDiscardSet", .success(DiscardFixture.errors))
         let store = store()
         #expect(await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos) == false)
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     @Test func restoringTheManga() async {
@@ -334,7 +334,7 @@ enum DiscardFixture {
         let store = store()
         await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos)
         #expect(await store.restore(mangaId: 291))
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
         #expect(server.count("SuwaDiscardDelete") == 1)
     }
 
@@ -382,7 +382,7 @@ enum DiscardFixture {
         #expect(server.count("SuwaDiscardSet") == 1)
         #expect(server.count("SuwaDiscardDelete") == 1)
         #expect(!store.isDiscarded(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos))
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     @Test func aReadStartedBeforeAWriteDoesNotUndoIt() async {
@@ -397,7 +397,7 @@ enum DiscardFixture {
         // a read started after it does see the server's truth
         let later = store.beginRead()
         await store.apply(serverDiscards: [], readToken: later)
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     @Test func aTimeoutReadsTheKeyAgainBeforeDecidingIfItWasSaved() async {
@@ -419,7 +419,7 @@ enum DiscardFixture {
         server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
         let store = store(deadline: 0.3)
         #expect(await store.discard(mangaId: 291, title: "Extiendo mi vida", serverSourceId: RecsFixture.insanos) == false)
-        #expect(store.count == 0)
+        #expect(store.discards.isEmpty)
     }
 
     // R14, D8

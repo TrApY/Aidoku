@@ -235,7 +235,7 @@ enum TagApiFixture {
         let running = Task {
             try await limiter.run {
                 holding.increment()
-                while letGo.count == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+                while letGo.count < 1 { try await Task.sleep(nanoseconds: 5_000_000) }
             }
         }
         try await eventually("the first search holds the only slot") { holding.count == 1 }
@@ -255,13 +255,13 @@ enum TagApiFixture {
         let first = Task {
             try await limiter.run {
                 inside.increment()
-                while release.count == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+                while release.count < 1 { try await Task.sleep(nanoseconds: 5_000_000) }
             }
         }
         try await eventually("the first holds the slot") { inside.count == 1 }
         let second = Task { try await limiter.run { overlapped.increment() } }
         try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(overlapped.count == 0)
+        #expect(overlapped.count < 1)
         release.increment()
         try await first.value
         try await second.value

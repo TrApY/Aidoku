@@ -53,9 +53,10 @@ final class DiscardNoticeModel: ObservableObject {
         timer?.cancel()
         self.notice = notice
         guard notice != nil else { return }
-        let nanoseconds = UInt64(duration * 1_000_000_000)
+        let seconds = duration
+        let sleep = sleep
         timer = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            await sleep(seconds)
             guard !Task.isCancelled else { return }
             self?.notice = nil
         }

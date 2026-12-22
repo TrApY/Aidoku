@@ -147,7 +147,7 @@ import Testing
         SuwayomiDiscardStore.register(store, for: other)
         await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
         SuwayomiConnectionSettings.save(.init(server: "https://dos.example:4567", username: "", password: ""), key: other, defaults: defaults)
-        try await eventually("the probe store is empty") { store.count == 0 }
+        try await eventually("the probe store is empty") { store.discards.isEmpty }
     }
 
     private func copies(_ directory: URL) -> [URL] {
@@ -169,7 +169,7 @@ import Testing
         #expect(store.count == 1)
         // another address
         SuwayomiConnectionSettings.save(.init(server: "https://dos.example:4567", username: "a", password: "x"), key: key, defaults: defaults)
-        try await eventually("the store is empty") { store.count == 0 }
+        try await eventually("the store is empty") { store.discards.isEmpty }
         #expect(copies(directory).isEmpty)
     }
 
@@ -180,7 +180,7 @@ import Testing
         let defaults = defaults()
         let store = await savedStore(directory: directory)
         SuwayomiConnectionSettings.save(.init(server: "https://uno.example:4567", username: "b", password: "x"), key: key, defaults: defaults)
-        try await eventually("the store is empty") { store.count == 0 }
+        try await eventually("the store is empty") { store.discards.isEmpty }
         #expect(copies(directory).isEmpty)
         // a changed password alone is the same user on the same server: it is kept
         let again = await savedStore(directory: directory)
