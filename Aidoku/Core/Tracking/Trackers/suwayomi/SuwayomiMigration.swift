@@ -103,7 +103,8 @@ extension SuwayomiTracker {
         highestChapterRead: Float?
     ) async {
         if plan.registerNew, let newTrackId = plan.newTrackId {
-             // pendiente[M48#16]
+            // the session's mark is not enough: another device may have taken it out since (SUWA-53 M5)
+            markedInLibrary.remove(newTrackId)
             do {
                 // in the server library, with the chapters up to what was read marked
                 _ = try await register(trackId: newTrackId, highestChapterRead: highestChapterRead, earliestReadDate: nil)
@@ -111,7 +112,7 @@ extension SuwayomiTracker {
                 LogManager.logger.error("Suwayomi migration: unable to register \(newTrackId) on the server: \(error)")
             }
         }
-        let removesOld = plan.removeOld // pendiente[M48#17]
+        let removesOld = plan.removeOld ? await canRemove(old, replacedBy: new) : false
         if removesOld {
             do {
                 try await api.removeFromLibrary(sourceKey: old.sourceKey, seriesId: old.mangaKey)

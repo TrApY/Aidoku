@@ -722,7 +722,7 @@ extension MangaManager {
 
                 for oldManga in batch {
                     group.addTask {
-                        let id = MangaIdentifier(sourceKey: "", mangaKey: oldManga.key) // pendiente[M48#6]
+                        let id = oldManga.identifier
                         guard let details = newDetails[id] else { return .init() }
 
                         var reason = details.failure
@@ -803,12 +803,12 @@ extension MangaManager {
          // pendiente[M9#8]
         // keep the original = add the new entry next to it (the old «copy»); otherwise replace it
         let copy = options.keepOriginal
-        moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy) // pendiente[M48#9]
         // was the new entry already in the library (it keeps its own categories)
         var newWasInLibrary = false
         // add new item to library if copying
         if copy {
-            let inLibrary = await DataRepositories.shared.manga.contains(newManga.identifier) // pendiente[M48#10]
+            // stored is not in the library (SUWA-53 M8)
+            let inLibrary = await DataRepositories.shared.library.contains(newManga.identifier)
             newWasInLibrary = inLibrary
             if !inLibrary {
                 // the enhanced trackers are bound once the history is carried over
@@ -854,12 +854,16 @@ extension MangaManager {
         let result = outcome.map { ($0.from, $0.to) }
 
         if result == nil {
-             // pendiente[M48#11]
+            // the new entry was added just for this (SUWA-53 M7)
+            if copy && !newWasInLibrary {
+                await MangaManager.shared.removeFromLibrary(mangaId: newManga.identifier)
+            }
             onFailure(.notSaved)
         }
 
         if result != nil {
-             // pendiente[M48#12]
+            // the manga's own settings, only once it is saved: a failed migration leaves them (SUWA-53 M4)
+            moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy)
             DownloadAheadSetting.migrate(from: oldManga.identifier, to: newManga.identifier, copy: copy)
         }
 
@@ -932,7 +936,7 @@ extension MangaManager {
                 for oldManga in batch {
                     group.addTask {
                         guard let newManga = toSeries[oldManga.identifier], let newManga else { return nil }
-                        let id = MangaIdentifier(sourceKey: "", mangaKey: oldManga.key) // pendiente[M48#13]
+                        let id = oldManga.identifier
                         return (id, await Self.newDetails(of: newManga, chapters: withChapters[oldManga.identifier], environment: environment))
                     }
                 }

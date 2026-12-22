@@ -486,7 +486,8 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                     var mangaObjectToUpdate: MangaObject?
                     let oldCategories = CoreDataManager.shared.getCategories(mangaId: oldManga.identifier, context: context)
 
-                    let isAnother = newManga.key != oldManga.key // pendiente[M48#1]
+                    // the same key in another source is another manga (SUWA-53 M6)
+                    let isAnother = newManga.identifier != oldManga.identifier
                     // new is already stored: its object is used, there is never another one for the same manga
                     if isAnother, let storedNewManga = CoreDataManager.shared.getManga(
                         mangaId: newManga.identifier,
@@ -494,7 +495,8 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                     ) {
                         // update the object in the library with the new details we fetched already
                         mangaObjectToUpdate = storedNewManga
-                        let takesTheOldEntry = false // pendiente[M48#2]
+                        // stored but not in the library: it takes the old one's entry, with its dates (SUWA-53 M8)
+                        let takesTheOldEntry = !CoreDataManager.shared.hasLibraryManga(mangaId: newManga.identifier, context: context)
                         if takesTheOldEntry,
                            let libraryObject = CoreDataManager.shared.getLibraryManga(mangaId: oldManga.identifier, context: context) {
                             libraryObject.manga = storedNewManga
@@ -527,9 +529,19 @@ final class CoreDataLibraryRepository: LibraryRepository, @unchecked Sendable {
                             Self.dropWhatWasNotAsked(options, from: libraryObject)
                         }
                     }
-                     // pendiente[M48#3]
+                    // the old one was not in the library: after migrating, the new one always is (SUWA-53 M8). By the
+                    // object: a fetch would not find an entry whose manga has just changed its ids
+                    let newObject = mangaObjectToUpdate ?? CoreDataManager.shared.getOrCreateManga(newManga, context: context)
+                    if newObject.libraryObject == nil {
+                        let libraryObject = LibraryMangaObject(context: context)
+                        libraryObject.manga = newObject
+                        libraryObject.lastChapter = newChapters.compactMap(\.dateUploaded).max()
+                    }
                 }
-                 // pendiente[M48#4]
+                // it was added before: if it did not get into the library, nothing else is done
+                if copy, !CoreDataManager.shared.hasLibraryManga(mangaId: newManga.identifier, context: context) {
+                    throw MigrationError.notInLibrary
+                }
 
                 // copy categories
                 if copy && options.categories {
