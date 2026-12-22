@@ -7,7 +7,9 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Aidoku
 
@@ -53,6 +55,55 @@ import Testing
                 updates: false, categories: false, settings: false, sourceLists: false, sensitiveSettings: false
             ))
         }
+    }
+
+    /// SUWA-49 R1, C9: the conversion of Suwayomi asks for this one before touching anything.
+    @Test func theOneBeforeTheConversionSaysWhetherItWasWritten() async {
+        let before = Set(BackupManager.backupUrls)
+        #expect(await !SuwayomiStartup.saveBackupBeforeConversion(manager: failing))
+        #expect(Set(BackupManager.backupUrls) == before)
+        #expect(await SuwayomiStartup.saveBackupBeforeConversion())
+        let new = Set(BackupManager.backupUrls).subtracting(before)
+        #expect(new.count == 1)
+        for url in new { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// The sheet closes only if it was saved; if not, it says why and stays.
+    @MainActor @Test(.ownWindow, arguments: [true, false]) func theSheetStaysOpenWithAnAlertIfItIsNotWritten(fails: Bool) async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        let tries = Box(0)
+        let manager = BackupManager(write: { _, _ in
+            tries.change { $0 += 1 }
+            if fails { throw DiskFull() }
+        })
+        let sheet = UIHostingController(rootView: BackupCreateView(manager: manager))
+        await withCheckedContinuation { done in root.present(sheet, animated: false) { done.resume() } }
+        func bar(_ view: UIView) -> UINavigationBar? { (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(bar).first }
+        // pressed until it saves: a bar that has just come up can miss it
+        let pressed = try await eventually(every: .milliseconds(500)) {
+            if let button = bar(sheet.view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems).last, let action = button.action {
+                UIApplication.shared.sendAction(action, to: button.target, from: button, for: nil)
+            }
+            return tries.value > 0
+        }
+        #expect(pressed)
+        func alert(_ controller: UIViewController?) -> UIAlertController? {
+            guard let controller else { return nil }
+            return (controller as? UIAlertController) ?? alert(controller.presentedViewController) ?? controller.children.lazy.compactMap(alert).first
+        }
+        if fails {
+            #expect(try await eventually { alert(sheet)?.title == NSLocalizedString("BACKUP_SAVE_ERROR") })
+            #expect(root.presentedViewController === sheet && !sheet.isBeingDismissed)
+        } else {
+            #expect(try await eventually { root.presentedViewController == nil })
+        }
+        window.isHidden = true
+        previous?.makeKeyAndVisible()
     }
 
     @Test func anAutomaticBackupThatIsNotWrittenIsNotCounted() async throws {

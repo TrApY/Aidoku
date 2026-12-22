@@ -88,7 +88,9 @@ struct MigrationWorld {
             id: "t-\(id.mangaKey)", trackerId: tracker.id, mangaId: id, title: manga.title, chapterOffset: 0
         ))
         UserDefaults.standard.set("webtoon", forKey: "Reader.readingMode.\(id)")
+        let lastSort = UserDefaults.standard.object(forKey: ChapterSortMemory.defaultKey)
         ChapterSortMemory.record(sort, for: id)
+        UserDefaults.standard.set(lastSort, forKey: ChapterSortMemory.defaultKey)
     }
 
     func state(_ manga: AidokuRunner.Manga) async -> State {
@@ -415,7 +417,7 @@ struct MigrationFlowTests {
 }
 
 /// The screen itself, mounted.
-@MainActor @Suite(.serialized) struct MigrationScreenTests {
+@MainActor @Suite(.serialized, .ownWindow) struct MigrationScreenTests {
     private func presented(_ view: some View) async throws -> (window: UIWindow, screen: UIViewController, previous: UIWindow?) {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
@@ -450,6 +452,28 @@ struct MigrationFlowTests {
         runner.choose(.accept)
         let gone = try await eventually(timeout: .seconds(10)) { screen.presentedViewController == nil }
         #expect(gone)
+        #expect(window.rootViewController?.presentedViewController === screen)
+        await close(window, previous)
+    }
+
+    /// SUWA-53 R1, C9: the forced screen stays open, with only what is left to migrate.
+    @Test func theOnesMigratedLeaveTheListOfTheForcedScreen() async throws {
+        let (done, down) = (MigrationFlowTests.failure("1", .noResponse), MigrationFlowTests.failure("2", .noResponse))
+        let runner = MigrationRunner(mode: .forced, policy: .ask) { _, _ in
+            .init(migrated: [.init(from: done.series, to: done.destination)], failures: [down])
+        }
+        let (window, screen, previous) = try await presented(
+            MigrateResultsView(targetSources: [], selectedSeries: [done.series, down.series], forceMigrate: true, runner: runner)
+        )
+        func list(_ view: UIView) -> UICollectionView? { (view as? UICollectionView) ?? view.subviews.lazy.compactMap(list).first }
+        func rows() -> Int { list(screen.view)?.numberOfItems(inSection: 0) ?? -1 }
+        #expect(try await eventually { rows() == 2 }, "\(rows()) rows")
+        runner.start(.init(
+            options: .init(), fromSeries: [done.series, down.series],
+            toSeries: [done.series.identifier: done.destination, down.series.identifier: down.destination]
+        ))
+        #expect(try await eventually { runner.notice?.actions == [.retry, .exit] })
+        #expect(try await eventually { rows() == 1 }, "\(rows()) rows")
         #expect(window.rootViewController?.presentedViewController === screen)
         await close(window, previous)
     }

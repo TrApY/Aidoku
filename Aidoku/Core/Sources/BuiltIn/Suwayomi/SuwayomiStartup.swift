@@ -137,8 +137,8 @@ actor SuwayomiStartup {
     }
 
     /// «antes-SUWA-12» in Documents/Backups, with everything but the passwords.
-    static func saveBackupBeforeConversion() async -> Bool {
-        let backup = await BackupManager.shared.createBackup(
+    static func saveBackupBeforeConversion(manager: BackupManager = .shared) async -> Bool {
+        let backup = await manager.createBackup(
             name: "antes-SUWA-12",
             options: .init(
                 libraryEntries: true,
@@ -159,7 +159,7 @@ actor SuwayomiStartup {
         let url = BackupManager.directory.appendingPathComponent("aidoku_\(formatter.string(from: Date()))_antes-SUWA-12.aib")
         BackupManager.directory.createDirectory()
         do {
-            try await BackupManager.shared.save(backup: backup, url: url)
+            try await manager.save(backup: backup, url: url)
             return true
         } catch {
             LogManager.logger.error("Suwayomi: could not save the backup before the conversion: \(error)")

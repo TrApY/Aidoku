@@ -6,6 +6,7 @@
 //
 
 import AidokuRunner
+import CoreData
 import Foundation
 import Testing
 import SwiftUI
@@ -73,6 +74,9 @@ struct ChapterListRowTests {
     }
 
     @Test func theModelOfThePage() async {
+        // the order chosen here is the one the next pages would start with
+        let lastSort = UserDefaults.standard.object(forKey: ChapterSortMemory.defaultKey)
+        defer { UserDefaults.standard.set(lastSort, forKey: ChapterSortMemory.defaultKey) }
         let model = MangaView.ViewModel(source: source([6, 5, 2, 1], scanlators: ["A", "B"]), manga: manga())
         await model.fetchData()
         #expect(model.catalog.missingCount == 2)
@@ -115,8 +119,62 @@ struct ChapterListRowTests {
         #expect(model.readerCatalog == model.catalog)
     }
 
+    /// SUWA-51 R1, C9: tapping the chapter after a gap opens that chapter, with the numbers of the whole series: with
+    /// «unread» on, the read ones are hidden, not missing.
+    @Test(.ownWindow, arguments: [false, true]) func tappingTheChapterAfterTheGapOpensIt(unread: Bool) async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let numbers: [Float] = [10, 7, 6, 5, 4, 3, 2, 1]
+        let manga = manga()
+        let id = manga.identifier
+        // stored but out of the library: the reader can only get the numbers from the page
+        await CoreDataManager.shared.container.performBackgroundTask { context in
+            let object = CoreDataManager.shared.createManga(manga, context: context)
+            object.chapterFlags = Int16(ChapterSortMemory.flags(.initial, into: unread ? ChapterFlagMask.unreadFilterEnabled : 0))
+            CoreDataManager.shared.setCompleted(
+                chapterIds: [4, 5, 6].map { .init(sourceKey: id.sourceKey, mangaKey: id.mangaKey, chapterKey: "c\(Float($0))") }, context: context
+            )
+            try? context.save()
+        }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 1600)
+        window.rootViewController = UINavigationController(rootViewController: MangaViewController(source: source(numbers), manga: manga, parent: nil))
+        window.makeKeyAndVisible()
+        func find<T: UIView>(_ view: UIView) -> T? { (view as? T) ?? view.subviews.lazy.compactMap { find($0) as T? }.first }
+        func reader(_ controller: UIViewController?) -> ReaderViewController? {
+            guard let controller else { return nil }
+            return (controller as? ReaderViewController) ?? reader(controller.presentedViewController)
+                ?? controller.children.lazy.compactMap(reader).first
+        }
+        // header, 10, «8 and 9 lack» (not with a filter), 7, 6...
+        let row = unread ? 2 : 3
+        var list: UICollectionView?
+        #expect(try await eventually {
+            list = find(window)
+            return list?.numberOfItems(inSection: 0) == (unread ? 5 : 9) + 2
+        }, "\(list?.numberOfItems(inSection: 0) ?? -1) rows")
+        // what the list does with a tap on the row, until it opens: one that has just come in can miss it
+        let tapped = try #require(list)
+        try #require(try await eventually(every: .seconds(1)) {
+            if reader(window.rootViewController) != nil { return true }
+            tapped.delegate?.collectionView?(tapped, performPrimaryActionForItemAt: .init(item: row, section: 0))
+            return false
+        })
+        let opened = try #require(reader(window.rootViewController))
+        #expect(opened.chapter.key == "c7.0")
+        #expect(opened.catalog == .init(numbers))
+        func chapter(_ number: Float) -> AidokuRunner.Chapter { .init(key: "c\(number)", chapterNumber: number) }
+        #expect(opened.chapterNotice(from: chapter(7), to: chapter(10)) == .missing(.init(ranges: [8...9])))
+        #expect(opened.chapterNotice(from: chapter(3), to: chapter(7)) == (unread ? .hidden(3) : nil))
+        await withCheckedContinuation { done in window.rootViewController?.dismiss(animated: false) { done.resume() } }
+        window.isHidden = true
+        previous?.makeKeyAndVisible()
+        await DataRepositories.shared.history.removeAll(of: id)
+        await DataRepositories.shared.library.remove(id)
+    }
+
     /// The page itself: a row more between the two, that is not selected.
-    @Test func theRowOnThePage() async throws {
+    @Test(.ownWindow) func theRowOnThePage() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
         func list(_ numbers: [Float]) async throws -> (UIWindow, UICollectionView) {

@@ -27,6 +27,16 @@ private final class FakeTask: NewChaptersBackgroundTask, @unchecked Sendable {
 }
 
 struct NewChaptersTaskTests {
+    /// Whether the work ends by itself (waiting for it without a limit, one that is not cut would hang the test).
+    private func ends(_ work: Task<Void, Never>) async throws -> Bool {
+        let ended = Box(false)
+        Task {
+            await work.value
+            ended.value = true
+        }
+        return try await eventually { ended.value }
+    }
+
     // MARK: 10
 
     @Test func itTellsReadsAndCompletesOnce() async throws {
@@ -58,7 +68,7 @@ struct NewChaptersTaskTests {
         } else {
             task.expirationHandler?()
         }
-        await work.value
+        #expect(try await ends(work))
         #expect(try await eventually { task.completions == [false] })
         #expect(world.notified == ["Serie 1", "Serie 2"])
         #expect(world.state?.mark == NewChaptersWorld.start + 100)
@@ -83,7 +93,7 @@ struct NewChaptersTaskTests {
         let work = check.handle(task)
         #expect(try await eventually { world.questions == 1 })
         task.expirationHandler?()
-        await work.value
+        #expect(try await ends(work))
         #expect(task.completions == [false])
         #expect(world.state == before)
         #expect(world.notified == [])

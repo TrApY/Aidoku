@@ -94,7 +94,7 @@ struct NewChaptersOpeningTests {
         await world.close()
     }
 
-    @MainActor @Test func aReaderInFrontIsKnown() async throws {
+    @MainActor @Test(.ownWindow) func aReaderInFrontIsKnown() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
@@ -114,6 +114,34 @@ struct NewChaptersOpeningTests {
         #expect(try await eventually { !reader.isInFront })
         window.isHidden = true
         previous?.makeKeyAndVisible()
+    }
+
+    /// SUWA-50 R1, C9: the two places that call it.
+    @MainActor @Test(.ownWindow) func theAppComingBackAndTheLibraryAppearingAsk() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let world = try await NewChaptersWorld(series: 1)
+        let check = await world.seeded()
+        world.time.change { $0 += 301 }
+        world.find(1, 4, at: 100)
+        let delegate = SceneDelegate()
+        delegate.newChapters = check
+        delegate.sceneWillEnterForeground(scene)
+        #expect(try await eventually { await world.stored(1).first == "1004" })
+        #expect(world.questions == 1)
+
+        world.time.change { $0 += 301 }
+        world.find(1, 5, at: 200)
+        let library = LibraryViewController()
+        library.newChapters = check
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UINavigationController(rootViewController: library)
+        window.makeKeyAndVisible()
+        #expect(try await eventually { await world.stored(1).first == "1005" })
+        #expect(world.questions == 2)
+        window.isHidden = true
+        previous?.makeKeyAndVisible()
+        await world.close()
     }
 
     // MARK: 14
