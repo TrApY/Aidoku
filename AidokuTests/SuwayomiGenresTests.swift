@@ -62,6 +62,12 @@ enum TagFixture {
         #expect(SuwayomiGenres.same("Vida escolar", "Escolar"))
     }
 
+    @Test func theSixSpellingsOfTheRecommenderAreJoined() {
+        #expect(SuwayomiGenres.same("Acccion", "Acción"))
+        #expect(SuwayomiGenres.same("Apocalipsis", "Apocalíptico"))
+        #expect(SuwayomiGenres.same("Fantansia", "Fantasía"))
+    }
+
     @Test func theThreePairsOfR1AreJoined() {
         #expect(SuwayomiGenres.same("Sistema", "Sistemas"))
         #expect(SuwayomiGenres.same("Cultivo", "Cultivation"))
@@ -100,7 +106,9 @@ enum TagFixture {
             #expect(SuwayomiGenres.canonical(parts[0]) == parts[1], "\(parts[0])")
             lines += 1
         }
-        #expect(lines == 69) // 66 of generos.yaml + the 3 pairs of R1
+        #expect(lines == 72) // generos.yaml of the recommender (A9)
+        // and the other way round: the app doesn't have a line the recommender lacks
+        #expect(SuwayomiGenres.synonyms.count == lines)
     }
 
     @Test func spellingsListEveryNameOfAGenre() {

@@ -116,10 +116,50 @@ enum TagApiFixture {
 
     // MARK: R5 · what the server already knows
 
-    @Test func thePatternsReplaceTheVowelsSoWithAndWithoutAccentMatch() {
-        #expect(SuwayomiTagSearchApi.likePatterns(for: "Aventura") == ["%_v_nt_r_%", "%_dv_nt_r_%", "%_v_nt_r_s%"])
-        #expect(SuwayomiTagSearchApi.likePatterns(for: "Acción") == ["%_cc__n%", "%_ct__n%"])
-        #expect(SuwayomiTagSearchApi.likePatterns(for: "Puto-Amo") == ["%p_t_ _m_%"])
+    @Test func thePatternsReplaceVowelsAndNAndSeparatorsAreAnyText() {
+        #expect(SuwayomiTagSearchApi.likePatterns(for: "Aventura") == ["%_v__t_r_%", "%_dv__t_r_%", "%_v__t_r_s%"])
+        #expect(SuwayomiTagSearchApi.likePatterns(for: "Acción") == ["%_cc___%", "%_ct___%", "%_ccc___%"])
+        #expect(SuwayomiTagSearchApi.likePatterns(for: "Puto-Amo") == ["%p_t_%_m_%"])
+    }
+
+    /// A simulation of SQL `LIKE` without case: `%` is any text, `_` is one character (A1).
+    private func like(_ pattern: String, _ text: String) -> Bool {
+        var regex = "(?i)^"
+        for character in pattern {
+            switch character {
+                case "%": regex += ".*"
+                case "_": regex += "."
+                default: regex += NSRegularExpression.escapedPattern(for: String(character))
+            }
+        }
+        return text.range(of: regex + "$", options: .regularExpression) != nil
+    }
+
+    /// What the database would return for `tag` among genres as the sources write them, then the app's canonical check.
+    private func found(_ tag: String, among genres: [String]) -> [String] {
+        let patterns = SuwayomiTagSearchApi.likePatterns(for: tag)
+        return genres
+            .filter { genre in patterns.contains { like($0, genre) } }
+            .filter { SuwayomiGenres.same($0, tag) }
+    }
+
+    @Test func theAppliedPatternsFindTheGenresWithSignsAndAccents() {
+        #expect(found("Puto-Amo", among: ["Puto-Amo", "Magia"]) == ["Puto-Amo"])
+        #expect(found("Sci-fi", among: ["Sci-fi", "Sci Fi", "Acción"]) == ["Sci-fi", "Sci Fi"])
+        #expect(found("Anti-heroe", among: ["Anti-heroe", "Anti-héroe", "Anti heroe"]) == ["Anti-heroe", "Anti-héroe", "Anti heroe"])
+        #expect(found("Casada/o", among: ["Casada/o", "Casada"]) == ["Casada/o"])
+        #expect(found("Niños", among: ["Niños", "Ninos", "Niñas"]) == ["Niños", "Ninos"])
+        #expect(found("Magia", among: ["Magia", "magia", "Magia "]) == ["Magia", "magia", "Magia "])
+        #expect(found("Acción", among: ["Acción", "Accion", "Action", "Aventura"]) == ["Acción", "Accion", "Action"])
+        #expect(found("Vida Escolar", among: ["Vida Escolar", "Vida escolar", "Escolar"]) == ["Vida Escolar", "Vida escolar", "Escolar"])
+    }
+
+    @Test func theCanonicalCheckLeavesOutMagiaNegraWhenSearchingMagia() {
+        let patterns = SuwayomiTagSearchApi.likePatterns(for: "Magia")
+        // the database does return it (the pattern is wide) ...
+        #expect(patterns.contains { like($0, "Magia negra") })
+        // ... and the app drops it
+        #expect(found("Magia", among: ["Magia negra", "Magia"]) == ["Magia"])
     }
 
     @Test func theQueryIsAndOfTheSourceAndTheOrOfTheForms() async throws {
@@ -131,9 +171,9 @@ enum TagApiFixture {
             "and": [
                 ["sourceId": ["equalTo": TagFixture.olympus]],
                 ["or": [
-                    ["genre": ["likeInsensitive": "%_v_nt_r_%"]],
-                    ["genre": ["likeInsensitive": "%_dv_nt_r_%"]],
-                    ["genre": ["likeInsensitive": "%_v_nt_r_s%"]]
+                    ["genre": ["likeInsensitive": "%_v__t_r_%"]],
+                    ["genre": ["likeInsensitive": "%_dv__t_r_%"]],
+                    ["genre": ["likeInsensitive": "%_v__t_r_s%"]]
                 ]]
             ]
         ]

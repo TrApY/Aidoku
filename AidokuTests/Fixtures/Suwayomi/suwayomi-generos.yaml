@@ -68,10 +68,13 @@ sinonimos:
   adult: adult
   adultos: adult
   erotico: smut
-  # SUWA-46 R1: the three pairs the table didn't join
+  # SUWA-45 R5: variantes vistas en los filtros reales de las fuentes.
   sistemas: sistema
   cultivo: cultivation
   shonen: shounen
+  acccion: action
+  apocalipsis: apocalyptic
+  fantansia: fantasy
 
 # Tipo y edad: no son géneros; se guardan aparte.
 tipo_edad:
