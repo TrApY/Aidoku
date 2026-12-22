@@ -441,7 +441,7 @@ actor NewChaptersCheck {
             guard !Task.isCancelled else { return }
             await environment.ensureAhead(entry.toManga().toNew())
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, entries.isEmpty || environment.canDownload() else { return }
         states[connection]?.ahead.remove(id)
         persist(connection)
     }
