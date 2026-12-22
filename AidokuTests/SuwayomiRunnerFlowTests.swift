@@ -748,7 +748,8 @@ private let nexus = "4086183896761281232" // flagged NSFW
     }
 
     private func respondMigration() {
-        server.respond("GetInLibrary", .success(notInLibrary))
+        // not there until it is added (SUWA-53 M5)
+        server.respond("GetInLibrary", .success(notInLibrary), .success(Data(#"{"data":{"manga":{"inLibrary":true}}}"#.utf8)))
         server.respond("AddToServerLibrary", .success(Data(#"{"data":{"updateManga":{"manga":{"id":897,"inLibrary":true}}}}"#.utf8)))
         server.respond("GetTrackState", .success(Data(#"{"data":{"manga":{"chapters":{"totalCount":198},"latestReadChapter":null,"highestNumberedChapter":{"chapterNumber":198}}}}"#.utf8)))
         server.respond("GetChaptersForTrackUpdate", .success(Data(#"{"data":{"chapters":{"nodes":[{"id":6764,"chapterNumber":1}]}}}"#.utf8)))
@@ -797,11 +798,14 @@ private let nexus = "4086183896761281232" // flagged NSFW
         await tracker.applyMigration(plan, old: old, new: other, highestChapterRead: 3) // doesn't throw
         #expect(server.count("AddToServerLibrary") == 0)
         #expect(server.variables("RemoveFromServerLibrary").map { $0["id"] as? Int } == [753])
-        // the new one failing to be added: logged, the old one still goes
+        // the new one failing to be added: logged, and the old one stays (SUWA-53 M5: it used to go, and the server
+        // looked for chapters of neither)
+        server.respond("GetInLibrary", .success(notInLibrary))
         let both = SuwayomiMigrationPlan.make(
             old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: true
         )
         await tracker.applyMigration(both, old: old, new: new, highestChapterRead: 1)
-        #expect(server.count("RemoveFromServerLibrary") == 2)
+        #expect(server.count("AddToServerLibrary") == 1)
+        #expect(server.count("RemoveFromServerLibrary") == 1)
     }
 }
