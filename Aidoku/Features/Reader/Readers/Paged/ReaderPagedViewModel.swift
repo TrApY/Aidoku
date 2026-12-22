@@ -38,13 +38,18 @@ class ReaderPagedViewModel {
     }
 
     func loadPages(chapter: AidokuRunner.Chapter) async {
-         // pendiente[A2#4]
+        let previousChapter = self.chapter
+        self.chapter = chapter
         if preloadedChapter == chapter {
             pages = preloadedPages
             preloadedPages = []
             preloadedChapter = nil
         } else {
-            if !pages.isEmpty { preloadedChapter = chapter; preloadedPages = pages }; self.chapter = chapter // pendiente[A2#5]
+            // keep the previous chapter's pages in case it's opened again
+            if let previousChapter, previousChapter != chapter, !pages.isEmpty {
+                preloadedChapter = previousChapter
+                preloadedPages = pages
+            }
             pages = await getPages(chapter: chapter)
         }
     }
