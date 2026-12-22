@@ -20,9 +20,15 @@ final class ReaderTestRunner: AidokuRunner.Runner, @unchecked Sendable {
     private let lock = NSLock()
     private var asked: [String: Int] = [:]
     private var answer: @Sendable (String, Int) throws -> [URL]
+    private let isText: Bool
+    /// The chapters whose pages don't come yet.
+    let held = Box<Set<String>>([])
+    /// The chapters whose pages came, in order.
+    let answered = Box<[String]>([])
 
-    /// `answer`: the pages of a chapter the nth time (from 1) it is asked for.
-    init(answer: @escaping @Sendable (String, Int) throws -> [URL]) {
+    /// `answer`: the pages of a chapter the nth time (from 1) it is asked for. `isText`: they are pages of text.
+    init(isText: Bool = false, answer: @escaping @Sendable (String, Int) throws -> [URL]) {
+        self.isText = isText
         self.answer = answer
     }
 
@@ -39,7 +45,9 @@ final class ReaderTestRunner: AidokuRunner.Runner, @unchecked Sendable {
             asked[chapter.key, default: 0] += 1
             return asked[chapter.key] ?? 1
         }
-        return try answer(chapter.key, time).map { .init(content: .url(url: $0)) }
+        while held.value.contains(chapter.key) { try await Task.sleep(for: .milliseconds(5)) }
+        defer { answered.change { $0.append(chapter.key) } }
+        return try answer(chapter.key, time).map { .init(content: isText ? .text("Texto de \(chapter.key)") : .url(url: $0)) }
     }
 
     func source(_ key: String) -> AidokuRunner.Source {

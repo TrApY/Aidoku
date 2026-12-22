@@ -15,7 +15,11 @@ class ReaderPagedViewModel {
     let temporaryPageStore: ReaderTemporaryPageStore?
 
     var chapter: AidokuRunner.Chapter?
-    var pages: [Page] = []
+    var pages: [Page] = [] {
+        didSet { pagesChapter = chapter }
+    }
+    /// The one `pages` are of: while another one loads, still the one before (SUWA-49 R1).
+    private var pagesChapter: AidokuRunner.Chapter?
 
     var preloadedChapter: AidokuRunner.Chapter?
     var preloadedPages: [Page] = []
@@ -37,8 +41,10 @@ class ReaderPagedViewModel {
         self.temporaryPageStore = temporaryPageStore
     }
 
-    func loadPages(chapter: AidokuRunner.Chapter) async {
-        let previousChapter = self.chapter
+    /// false if another chapter was opened in the meantime: `pages` are not the ones of `chapter`.
+    @discardableResult
+    func loadPages(chapter: AidokuRunner.Chapter) async -> Bool {
+        let pagesChapter = self.chapter // pendiente[C#1]
         self.chapter = chapter
         if preloadedChapter == chapter {
             pages = preloadedPages
@@ -46,19 +52,24 @@ class ReaderPagedViewModel {
             preloadedChapter = nil
         } else {
             // keep the previous chapter's pages in case it's opened again
-            if let previousChapter, previousChapter != chapter, !pages.isEmpty {
-                preloadedChapter = previousChapter
+            if let pagesChapter, pagesChapter != chapter, !pages.isEmpty {
+                preloadedChapter = pagesChapter
                 preloadedPages = pages
             }
-            pages = await getPages(chapter: chapter)
+            let loaded = await getPages(chapter: chapter)
+             // pendiente[C#2]
+            pages = loaded
         }
+        return true
     }
 
+    /// `onPurpose`: the user is going into the chapter, which never waits.
     @discardableResult
-    func preload(chapter: AidokuRunner.Chapter) async -> [Page] {
+    func preload(chapter: AidokuRunner.Chapter, onPurpose: Bool = false) async -> [Page] {
         guard preloadedChapter != chapter else { return preloadedPages }
         preloadedChapter = nil
-        if let failedAt = failedPreloads[chapter.key], (0..<Self.preloadRetryDelay).contains(now().timeIntervalSince(failedAt)) {
+        let onPurpose = false // pendiente[C#3]
+        if !onPurpose, let failedAt = failedPreloads[chapter.key], (0..<Self.preloadRetryDelay).contains(now().timeIntervalSince(failedAt)) {
             // some readers use these pages without looking at whose they are
             preloadedPages = []
             return []

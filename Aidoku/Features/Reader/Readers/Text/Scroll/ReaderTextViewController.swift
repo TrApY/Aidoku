@@ -448,7 +448,7 @@ extension ReaderTextViewController {
         enteredFromBelow = false
         self.chapter = chapter
 
-        await viewModel.loadPages(chapter: chapter)
+        guard await viewModel.loadPages(chapter: chapter) else { return }
         delegate?.setPages(viewModel.pages)
 
         await MainActor.run {

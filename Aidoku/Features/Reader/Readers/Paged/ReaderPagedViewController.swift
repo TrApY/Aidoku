@@ -923,7 +923,7 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
 
     func loadChapter(startPage: Int, isChapterChange: Bool = true) async {
         guard let chapter else { return }
-        await viewModel.loadPages(chapter: chapter)
+        guard await viewModel.loadPages(chapter: chapter) else { return }
         delegate?.setPages(viewModel.pages)
         if !viewModel.pages.isEmpty {
             await MainActor.run {

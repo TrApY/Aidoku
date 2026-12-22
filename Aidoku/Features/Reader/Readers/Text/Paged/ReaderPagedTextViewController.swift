@@ -498,7 +498,7 @@ class ReaderPagedTextViewController: BaseObservingViewController {
         hasPaginated = false
         self.chapter = chapter
 
-        await viewModel.loadPages(chapter: chapter)
+        guard await viewModel.loadPages(chapter: chapter) else { return }
 
         guard !viewModel.pages.isEmpty else {
             isLoadingChapter = false
@@ -592,7 +592,7 @@ extension ReaderPagedTextViewController: ReaderReaderDelegate {
         guard let previousChapter else { return }
         Task {
             // Preload to check whether the chapter has text pages.
-            await viewModel.preload(chapter: previousChapter)
+            await viewModel.preload(chapter: previousChapter, onPurpose: true)
             let preloaded = viewModel.preloadedPages
             guard !preloaded.isEmpty else {
                 await MainActor.run { snapBackToTransitionPage() }
@@ -615,7 +615,7 @@ extension ReaderPagedTextViewController: ReaderReaderDelegate {
     func loadNextChapter() {
         guard let nextChapter else { return }
         Task {
-            await viewModel.preload(chapter: nextChapter)
+            await viewModel.preload(chapter: nextChapter, onPurpose: true)
             let preloaded = viewModel.preloadedPages
             guard !preloaded.isEmpty else {
                 await MainActor.run { snapBackToTransitionPage() }
