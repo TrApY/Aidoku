@@ -20,6 +20,7 @@ import UIKit
     private(set) var opened: [String] = []
     /// The chapters of each group of pages it was given.
     private(set) var shown: [[String]] = []
+    private(set) var page = 0
 
     var barsHidden: Bool { false }
     let appActivity = ReaderAppActivity(center: NotificationCenter(), active: true)
@@ -28,7 +29,7 @@ import UIKit
     func getNextChapter() -> AidokuRunner.Chapter? { next }
     func getPreviousChapter() -> AidokuRunner.Chapter? { previous }
     func setChapter(_ chapter: AidokuRunner.Chapter) { opened.append(chapter.key) }
-    func setCurrentPage(_ page: Int, position: Double?) {}
+    func setCurrentPage(_ page: Int, position: Double?) { self.page = page }
     func setCurrentPages(_ pages: ClosedRange<Int>) {}
     func setPages(_ pages: [Aidoku.Page]) { shown.append(Set(pages.map(\.chapterId)).sorted()) }
     func displayPage(_ page: Int) {}
@@ -42,9 +43,9 @@ import UIKit
     private let b = AidokuRunner.Chapter(key: "b", chapterNumber: 2)
     private let c = AidokuRunner.Chapter(key: "c", chapterNumber: 3)
 
-    private func runner(isText: Bool = false) throws -> ReaderTestRunner {
+    private func runner(isText: Bool = false, length: Int = 1) throws -> ReaderTestRunner {
         let url = try #require(URL(string: "https://example.invalid/1.jpg"))
-        return ReaderTestRunner(isText: isText) { _, _ in [url] }
+        return ReaderTestRunner(isText: isText, length: length) { _, _ in [url] }
     }
 
     // MARK: C6
@@ -112,6 +113,32 @@ import UIKit
         runner.held.value = []
         #expect(try await eventually { holder.shown.last == ["c"] })
         #expect(Array(holder.shown.dropFirst(before)) == [["c"]])
+        window.isHidden = true
+    }
+
+    /// SUWA-49 R2, G3: the paged text reader, which opens chapters through `loadChapter`.
+    @Test func aLateChapterDoesNotMoveThePageOfThePagedText() async throws {
+        let runner = try runner(isText: true, length: 600)
+        let holder = ReaderHolder()
+        let reader = ReaderPagedTextViewController(source: runner.source(manga.sourceKey), manga: manga)
+        reader.delegate = holder
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = reader
+        window.isHidden = false
+        await reader.loadChapter(a)
+        runner.held.value = ["b"]
+        let b = b
+        let slow = Task { await reader.loadChapter(b) }
+        #expect(try await eventually { runner.count("b") == 1 })
+        await reader.loadChapter(c)
+        reader.move(toPage: 2, animated: false)
+        try #require(holder.page == 3)
+        let shown = holder.shown
+        #expect(shown.last == ["c"])
+        runner.held.value = []
+        await slow.value
+        #expect(holder.page == 3)
+        #expect(holder.shown == shown)
         window.isHidden = true
     }
 

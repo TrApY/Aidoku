@@ -21,14 +21,17 @@ final class ReaderTestRunner: AidokuRunner.Runner, @unchecked Sendable {
     private var asked: [String: Int] = [:]
     private var answer: @Sendable (String, Int) throws -> [URL]
     private let isText: Bool
+    private let length: Int
     /// The chapters whose pages don't come yet.
     let held = Box<Set<String>>([])
     /// The chapters whose pages came, in order.
     let answered = Box<[String]>([])
 
-    /// `answer`: the pages of a chapter the nth time (from 1) it is asked for. `isText`: they are pages of text.
-    init(isText: Bool = false, answer: @escaping @Sendable (String, Int) throws -> [URL]) {
+    /// `answer`: the pages of a chapter the nth time (from 1) it is asked for. `isText`: they are pages of text, as long
+    /// as `length` says.
+    init(isText: Bool = false, length: Int = 1, answer: @escaping @Sendable (String, Int) throws -> [URL]) {
         self.isText = isText
+        self.length = length
         self.answer = answer
     }
 
@@ -47,7 +50,7 @@ final class ReaderTestRunner: AidokuRunner.Runner, @unchecked Sendable {
         }
         while held.value.contains(chapter.key) { try await Task.sleep(for: .milliseconds(5)) }
         defer { answered.change { $0.append(chapter.key) } }
-        return try answer(chapter.key, time).map { .init(content: isText ? .text("Texto de \(chapter.key)") : .url(url: $0)) }
+        return try answer(chapter.key, time).map { .init(content: isText ? .text(String(repeating: "Texto de \(chapter.key). ", count: length)) : .url(url: $0)) }
     }
 
     func source(_ key: String) -> AidokuRunner.Source {

@@ -173,6 +173,46 @@ struct ChapterListRowTests {
         await DataRepositories.shared.library.remove(id)
     }
 
+    /// SUWA-51 R2, G3: with a source that doesn't answer, a downloaded chapter opens without the numbers of the series, for
+    /// the reader to look at what is stored. An empty list would be «nothing lacks».
+    @Test(.ownWindow) func aDownloadOpensWithoutNumbersIfTheSourceDoesNotAnswer() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let failing = MigrationTestRunner.source("s51.ficha") { _ in throw URLError(.cannotConnectToHost) }
+        let manga = manga()
+        let cache = DownloadCache()
+        cache.directory(for: ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: "d1")).createDirectory()
+        defer { try? FileManager.default.removeItem(at: cache.directory(for: manga.identifier)) }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 1600)
+        window.rootViewController = UINavigationController(rootViewController: MangaViewController(source: failing, manga: manga, parent: nil))
+        window.makeKeyAndVisible()
+        func find<T: UIView>(_ view: UIView) -> T? { (view as? T) ?? view.subviews.lazy.compactMap { find($0) as T? }.first }
+        func reader(_ controller: UIViewController?) -> ReaderViewController? {
+            guard let controller else { return nil }
+            return (controller as? ReaderViewController) ?? reader(controller.presentedViewController)
+                ?? controller.children.lazy.compactMap(reader).first
+        }
+        // header, error, «downloaded», the chapter, end
+        var list: UICollectionView?
+        #expect(try await eventually {
+            list = find(window)
+            return list?.numberOfItems(inSection: 0) == 5
+        }, "\(list?.numberOfItems(inSection: 0) ?? -1) rows")
+        let tapped = try #require(list)
+        try #require(try await eventually(every: .seconds(1)) {
+            if reader(window.rootViewController) != nil { return true }
+            tapped.delegate?.collectionView?(tapped, performPrimaryActionForItemAt: .init(item: 3, section: 0))
+            return false
+        })
+        let opened = try #require(reader(window.rootViewController))
+        #expect(opened.chapter.key == "d1")
+        #expect(opened.catalog == nil)
+        await withCheckedContinuation { done in window.rootViewController?.dismiss(animated: false) { done.resume() } }
+        window.isHidden = true
+        previous?.makeKeyAndVisible()
+    }
+
     /// The page itself: a row more between the two, that is not selected.
     @Test(.ownWindow) func theRowOnThePage() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

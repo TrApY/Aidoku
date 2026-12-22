@@ -144,6 +144,18 @@ struct NewChaptersOpeningTests {
         await world.close()
     }
 
+    /// SUWA-50 R2, G3: leaving the app asks the system for the next check.
+    @MainActor @Test func leavingTheAppAsksForTheTask() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let world = try await NewChaptersWorld()
+        let delegate = SceneDelegate()
+        delegate.newChapters = world.check()
+        delegate.sceneDidEnterBackground(scene)
+        delegate.contentHideView.removeFromSuperview()
+        #expect(world.submitted.value == [world.time.value.addingTimeInterval(3600)])
+        await world.close()
+    }
+
     // MARK: 14
 
     @Test(arguments: [RereadOnCellular.whenOpeningApp, .never])
