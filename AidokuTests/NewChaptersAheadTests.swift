@@ -206,4 +206,42 @@ struct NewChaptersAheadTests {
         #expect(world.state?.ahead == [])
         await world.close()
     }
+
+    // MARK: SUWA-50 R2, G2
+
+    /// Opened away from home with «download only on Wi-Fi»: it is asked for once back, not forgotten.
+    @Test(arguments: [NewChaptersTrigger.opening, .daily])
+    func whatTheNetworkDoesNotLetDownloadWaits(trigger: NewChaptersTrigger) async throws {
+        let (world, check) = try await written()
+        world.downloadsOnlyOnWifi.value = true
+        world.network.value = .cellular
+        await check.run(trigger)
+        #expect(world.ahead.value == [])
+        #expect(world.state?.ahead == [1])
+        world.network.value = .wifi
+        await check.run(trigger)
+        await check.run(trigger)
+        #expect(world.ahead.value == ["1"])
+        #expect(world.state?.ahead == [])
+        await world.close()
+    }
+
+    /// Nor is what the opening itself reads again with cellular data; and one out of the library does not stay forever.
+    @Test func whatIsReadWithCellularWaitsTooWhileItIsInTheLibrary() async throws {
+        let world = try await NewChaptersWorld(series: 1)
+        let check = await world.seeded()
+        world.downloadsOnlyOnWifi.value = true
+        world.network.value = .cellular
+        world.time.change { $0 += 301 }
+        world.find(1, 4, at: 100)
+        await check.run(.opening)
+        #expect(await world.stored(1).first == "1004")
+        #expect(world.ahead.value == [])
+        #expect(world.state?.ahead == [1])
+        await world.store.repos.library.remove(world.identifier(1))
+        await check.run(.opening)
+        #expect(world.ahead.value == [])
+        #expect(world.state?.ahead == [])
+        await world.close()
+    }
 }

@@ -62,6 +62,7 @@ final class NewChaptersWorld: @unchecked Sendable {
     let time = Box(Date(timeIntervalSince1970: 1_800_000_000))
     let network = Box(NetworkDataType.wifi)
     let onlyOnWifi = Box(true)
+    let downloadsOnlyOnWifi = Box(false)
     let skipOptions = Box<[String]>([])
     let excluded = Box<[String]>([])
     let readerIsOpen = Box(false)
@@ -251,6 +252,9 @@ final class NewChaptersWorld: @unchecked Sendable {
             isReaderOpen: { [readerIsOpen, openings] in
                 openings.change { $0 += 1 }
                 return readerIsOpen.value
+            },
+            canDownload: { [network, downloadsOnlyOnWifi] in
+                DownloadAheadPlanner.canQueue(onlyOnWifi: downloadsOnlyOnWifi.value, connection: network.value)
             },
             ensureAhead: { [weak self, ahead, aheadWhileAsking] manga in
                 ahead.change { $0.append(manga.key) }

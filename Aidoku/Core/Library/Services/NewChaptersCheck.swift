@@ -81,6 +81,12 @@ actor NewChaptersCheck {
         var skipOptions: @Sendable () -> [String] = { AppSettings.library.skipTitles.get() }
         var excludedCategories: @Sendable () -> [String] = { AppSettings.library.excludedUpdateCategories.get() }
         var isReaderOpen: @Sendable () async -> Bool = { await ReaderViewController.isAnyOpen }
+        /// Whether the network lets downloads be queued now («download only on Wi-Fi»).
+        var canDownload: @Sendable () -> Bool = {
+            DownloadAheadPlanner.canQueue(
+                onlyOnWifi: AppSettings.downloads.downloadOnlyOnWifi.get(), connection: Reachability.getConnectionType()
+            )
+        }
         var ensureAhead: @Sendable (AidokuRunner.Manga) async -> Void = {
             await DownloadManager.shared.ensureAheadDownloaded(manga: $0)
         }
@@ -427,7 +433,8 @@ actor NewChaptersCheck {
         }
     }
 
-    /// Forgotten only once it was asked for: cut before, the next run does it.
+    /// Forgotten only once it was asked for: cut before, or with a network that doesn't let it be queued, the next run
+    /// does it. One out of the library is just forgotten.
     private func downloadAhead(_ id: Int, _ entries: [LibraryRefreshEntry], connection: String) async {
         for entry in entries {
             guard !Task.isCancelled else { return }
