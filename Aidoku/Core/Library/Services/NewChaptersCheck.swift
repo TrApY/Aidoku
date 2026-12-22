@@ -150,7 +150,13 @@ actor NewChaptersCheck {
         if trigger == .background, !environment.notifications.isEnabled() {
             return (false, false)
         }
-        if trigger == .opening { return (false, false) } // pendiente[P9#6]
+        if trigger == .opening {
+            // it will be done when the library appears
+            if await environment.isReaderOpen() { return (false, false) }
+            let elapsed = lastStart.map { environment.now().timeIntervalSince($0) }
+            // only the request waits: what is pending is read again anyway
+            if let elapsed, (0..<Self.openingInterval).contains(elapsed) { return (true, false) }
+        }
         lastStart = environment.now()
         return (true, true)
     }
