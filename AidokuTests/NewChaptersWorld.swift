@@ -75,6 +75,8 @@ final class NewChaptersWorld: @unchecked Sendable {
     let ahead = Box<[String]>([])
     /// What was saved as waiting for its download ahead while it was being asked for.
     let aheadWhileAsking = Box<[Set<Int>]>([])
+    /// Runs while a download ahead is being asked for.
+    let whileAsking = Box<(@Sendable () -> Void)?>(nil)
     /// Times a source was asked for: right before a series waits for its turn to be written.
     let sourcesAsked = Box(0)
     /// Openings that got to look whether the reader is open.
@@ -256,9 +258,10 @@ final class NewChaptersWorld: @unchecked Sendable {
             canDownload: { [network, downloadsOnlyOnWifi] in
                 DownloadAheadPlanner.canQueue(onlyOnWifi: downloadsOnlyOnWifi.value, connection: network.value)
             },
-            ensureAhead: { [weak self, ahead, aheadWhileAsking] manga in
+            ensureAhead: { [weak self, ahead, aheadWhileAsking, whileAsking] manga in
                 ahead.change { $0.append(manga.key) }
                 aheadWhileAsking.change { $0.append(self?.state?.ahead ?? []) }
+                whileAsking.value?()
             },
             libraryChanged: { [libraryChanges] in libraryChanges.change { $0 += 1 } },
             notifications: notifications,

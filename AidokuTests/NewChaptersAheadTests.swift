@@ -244,4 +244,24 @@ struct NewChaptersAheadTests {
         #expect(world.state?.ahead == [])
         await world.close()
     }
+
+    // MARK: SUWA-50 R3, K3
+
+    /// The Wi-Fi is lost while it is being asked for: what is asked for with cellular data queues nothing.
+    @Test(arguments: [NewChaptersTrigger.opening, .daily])
+    func whatLosesTheWifiWhileItIsAskedForWaits(trigger: NewChaptersTrigger) async throws {
+        let (world, check) = try await written()
+        world.downloadsOnlyOnWifi.value = true
+        world.whileAsking.value = { [network = world.network] in network.value = .cellular }
+        await check.run(trigger)
+        #expect(world.ahead.value == ["1"])
+        #expect(world.state?.ahead == [1])
+        world.whileAsking.value = nil
+        world.network.value = .wifi
+        await check.run(trigger)
+        await check.run(trigger)
+        #expect(world.ahead.value == ["1", "1"])
+        #expect(world.state?.ahead == [])
+        await world.close()
+    }
 }
