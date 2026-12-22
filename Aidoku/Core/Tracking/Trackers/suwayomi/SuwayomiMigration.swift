@@ -24,6 +24,13 @@ struct SuwayomiMigrationPlan: Equatable, Sendable {
         "\(manga.sourceKey)|\(manga.mangaKey)"
     }
 
+    /// The address of a server source's connection (its key if it has none).
+    static func server(of manga: MangaIdentifier, defaults: UserDefaults = .standard) -> String {
+        let connection = SuwayomiConnections.shared.connectionKey(for: manga.sourceKey)
+        let address = SuwayomiConnectionSettings.load(key: connection, defaults: defaults).server
+        return SuwayomiConnectionSettings.normalizedServer(address)?.lowercased() ?? connection
+    }
+
     /// - oldIsServer / newIsServer: a manga of a Suwayomi source with tracking on (`canRegister`).
     /// - oldLeavesLibrary: migrate and «migrate and keep history» (the old one leaves the Aidoku library),
     ///   not copy.
@@ -65,6 +72,15 @@ struct SuwayomiRemoveFromLibraryPayload: Encodable, Sendable {
 }
 
 extension SuwayomiApi {
+    /// Whether the manga is in the server library now.
+    func isInLibrary(sourceKey: String, seriesId: String) async throws -> Bool {
+        guard let mangaId = Int(seriesId) else { throw SuwayomiTrackerError.invalidId }
+        let state: SuwayomiInLibraryResponse = try await helper(sourceKey: sourceKey).request(
+            body: SuwayomiInLibraryPayload(variables: .init(id: mangaId))
+        )
+        return state.data.manga.inLibrary
+    }
+
     /// Takes the manga out of the server library.
     func removeFromLibrary(sourceKey: String, seriesId: String) async throws {
         guard let mangaId = Int(seriesId) else { throw SuwayomiTrackerError.invalidId }
@@ -83,9 +99,11 @@ extension SuwayomiTracker {
     func applyMigration(
         _ plan: SuwayomiMigrationPlan,
         old: MangaIdentifier,
+        new: MangaIdentifier,
         highestChapterRead: Float?
     ) async {
         if plan.registerNew, let newTrackId = plan.newTrackId {
+             // pendiente[M48#16]
             do {
                 // in the server library, with the chapters up to what was read marked
                 _ = try await register(trackId: newTrackId, highestChapterRead: highestChapterRead, earliestReadDate: nil)
@@ -93,7 +111,8 @@ extension SuwayomiTracker {
                 LogManager.logger.error("Suwayomi migration: unable to register \(newTrackId) on the server: \(error)")
             }
         }
-        if plan.removeOld {
+        let removesOld = plan.removeOld // pendiente[M48#17]
+        if removesOld {
             do {
                 try await api.removeFromLibrary(sourceKey: old.sourceKey, seriesId: old.mangaKey)
                 markedInLibrary.remove(SuwayomiMigrationPlan.trackId(for: old))
@@ -101,5 +120,23 @@ extension SuwayomiTracker {
                 LogManager.logger.error("Suwayomi migration: unable to remove \(old.mangaKey) from the server library: \(error)")
             }
         }
+    }
+
+    /// The old manga leaves the server library only once the server says that the new one is in it, or it would stop
+    /// looking for chapters of both (SUWA-53 M5). A new one that is not from a server has nothing to confirm.
+    private func canRemove(_ old: MangaIdentifier, replacedBy new: MangaIdentifier) async -> Bool {
+        guard new.sourceKey.hasPrefix(SuwayomiSourceRunner.sourceKeyPrefix) else { return true }
+        // two sources can show the same manga of the same server
+        if old.mangaKey == new.mangaKey, SuwayomiMigrationPlan.server(of: old) == SuwayomiMigrationPlan.server(of: new) {
+            LogManager.logger.info("Suwayomi migration: \(old) and \(new) are the same manga of the server, it stays in its library")
+            return false
+        }
+        do {
+            if try await api.isInLibrary(sourceKey: new.sourceKey, seriesId: new.mangaKey) { return true }
+            LogManager.logger.error("Suwayomi migration: \(new) is not in the server library, \(old) stays in it")
+        } catch {
+            LogManager.logger.error("Suwayomi migration: unable to confirm \(new) in the server library, \(old) stays in it: \(error)")
+        }
+        return false
     }
 }

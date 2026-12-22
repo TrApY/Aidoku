@@ -15,6 +15,8 @@ protocol HistoryRepository: Sendable {
     /// histories of a chapter (keeping one of them) and, if the manga is in the library, links each history
     /// without chapter to its chapter.
     func readingHistory(of manga: MangaIdentifier) async -> [String: ReadingHistoryEntry]
+    /// What was read of a manga with the numbers of its chapters, as a migration sees it (SUWA-53 M9). It writes nothing.
+    func migrationEntries(of manga: MangaIdentifier) async -> [MigrationHistory.Entry]
     /// Newest read first; same date: highest chapter number first (spec §1.5 nº 6).
     func recent(limit: Int, offset: Int) async -> [HistoryRecord]
     func hasHistory(of manga: MangaIdentifier) async -> Bool

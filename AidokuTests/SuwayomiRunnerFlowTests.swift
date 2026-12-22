@@ -763,7 +763,7 @@ private let nexus = "4086183896761281232" // flagged NSFW
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
         let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: true)
-        await tracker.applyMigration(plan, old: old, highestChapterRead: 1)
+        await tracker.applyMigration(plan, old: old, new: new, highestChapterRead: 1)
         #expect(server.variables("AddToServerLibrary").map { $0["id"] as? Int } == [897])
         #expect(server.variables("GetChaptersForTrackUpdate").first?["mangaId"] as? Int == 897)
         #expect(server.count("MarkChaptersRead") == 1)
@@ -777,7 +777,7 @@ private let nexus = "4086183896761281232" // flagged NSFW
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
         let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: false)
-        await tracker.applyMigration(plan, old: old, highestChapterRead: nil)
+        await tracker.applyMigration(plan, old: old, new: new, highestChapterRead: nil)
         #expect(server.variables("AddToServerLibrary").map { $0["id"] as? Int } == [897])
         #expect(server.count("RemoveFromServerLibrary") == 0)
         #expect(server.count("MarkChaptersRead") == 0) // nothing read: no marks
@@ -789,17 +789,19 @@ private let nexus = "4086183896761281232" // flagged NSFW
         server.respond("AddToServerLibrary", .failure(URLError(.timedOut)))
         let tracker = makeTracker()
         let old = MangaIdentifier(sourceKey: key, mangaKey: "753")
+        let other = MangaIdentifier(sourceKey: "otra", mangaKey: "1")
+        let new = MangaIdentifier(sourceKey: key, mangaKey: "897")
         let plan = SuwayomiMigrationPlan.make(
-            old: old, new: .init(sourceKey: "otra", mangaKey: "1"), oldIsServer: true, newIsServer: false, oldLeavesLibrary: true
+            old: old, new: other, oldIsServer: true, newIsServer: false, oldLeavesLibrary: true
         )
-        await tracker.applyMigration(plan, old: old, highestChapterRead: 3) // doesn't throw
+        await tracker.applyMigration(plan, old: old, new: other, highestChapterRead: 3) // doesn't throw
         #expect(server.count("AddToServerLibrary") == 0)
         #expect(server.variables("RemoveFromServerLibrary").map { $0["id"] as? Int } == [753])
         // the new one failing to be added: logged, the old one still goes
         let both = SuwayomiMigrationPlan.make(
-            old: old, new: .init(sourceKey: key, mangaKey: "897"), oldIsServer: true, newIsServer: true, oldLeavesLibrary: true
+            old: old, new: new, oldIsServer: true, newIsServer: true, oldLeavesLibrary: true
         )
-        await tracker.applyMigration(both, old: old, highestChapterRead: 1)
+        await tracker.applyMigration(both, old: old, new: new, highestChapterRead: 1)
         #expect(server.count("RemoveFromServerLibrary") == 2)
     }
 }

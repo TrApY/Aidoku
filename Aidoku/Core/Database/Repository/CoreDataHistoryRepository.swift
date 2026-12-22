@@ -48,6 +48,12 @@ final class CoreDataHistoryRepository: HistoryRepository, @unchecked Sendable {
             .max()
     }
 
+    func migrationEntries(of manga: MangaIdentifier) async -> [MigrationHistory.Entry] {
+        await container.performBackgroundTask { context in
+            CoreDataManager.shared.getHistoryForManga(mangaId: manga, context: context).map(MigrationHistory.Entry.init)
+        }
+    }
+
     func readingHistory(of manga: MangaIdentifier) async -> [String: ReadingHistoryEntry] {
         await container.performBackgroundTask { context in
             var entries = CoreDataManager.shared.getReadingHistory(mangaId: manga, context: context)
@@ -226,5 +232,20 @@ final class CoreDataHistoryRepository: HistoryRepository, @unchecked Sendable {
         await container.performBackgroundTask { context in
             CoreDataManager.shared.migrateChapterHistory(progress: progress, context: context)
         }
+    }
+}
+
+extension MigrationHistory.Entry {
+    /// The one mapping of a stored history for a migration: the plan and the check before it see the same.
+    init(_ history: HistoryObject) {
+        self.init(
+            chapter: history.chapter?.chapter?.floatValue,
+            volume: history.chapter?.volume?.floatValue,
+            completed: history.completed,
+            progress: Int(history.progress),
+            total: Int(history.total),
+            dateRead: history.dateRead,
+            scrollPosition: history.scrollPosition?.doubleValue
+        )
     }
 }

@@ -30,7 +30,7 @@ struct MigrateSingleSearchView: View {
         let row: SearchResult
         var id: String { "\(row.id)|\(manga.key)" }
     }
-    @State private var isMigrating = false
+    @StateObject private var runner: MigrationRunner
     @State private var isLoading = false
     @State private var didFirstLoad = false
 
@@ -41,12 +41,14 @@ struct MigrateSingleSearchView: View {
     init(
         targetSources: [AidokuRunner.Source],
         selectedSeries: AidokuRunner.Manga,
-        resultSeries: Binding<AidokuRunner.Manga?>? = nil
+        resultSeries: Binding<AidokuRunner.Manga?>? = nil,
+        runner: MigrationRunner? = nil
     ) {
         self.targetSources = targetSources
         self.selectedSeries = selectedSeries
         self.resultSeries = resultSeries
         self._query = State(initialValue: selectedSeries.title)
+        self._runner = StateObject(wrappedValue: runner ?? MigrationRunner(mode: .single))
     }
 
     var body: some View {
@@ -122,7 +124,7 @@ struct MigrateSingleSearchView: View {
             }
         )
         .environment(\.autocorrectionDisabled, true)
-        .navigationBarBackButtonHidden(isMigrating)
+        .migrationNotice(runner)
         .sheet(item: $pendingMigration) { pending in
             MigrationOptionsView(
                 count: 1,
@@ -138,6 +140,7 @@ struct MigrateSingleSearchView: View {
             )
         }
         .onAppear {
+            runner.onClose = { path.dismiss() }
             guard !didFirstLoad else { return }
             didFirstLoad = true
             search()
@@ -147,29 +150,12 @@ struct MigrateSingleSearchView: View {
 
 extension MigrateSingleSearchView {
     func migrate(options: MigrationOptions) {
-        guard
-            let targetSeries,
-            let appDelegate = UIApplication.shared.appDelegate
-        else {
-            return
-        }
-        isMigrating = true
-        appDelegate.showLoadingIndicator {
-            Task {
-                await MangaManager.shared.migrate(
-                    options: options,
-                    fromSeries: [selectedSeries],
-                    toSeries: [selectedSeries.identifier: targetSeries]
-                )
-
-                NotificationCenter.default.post(name: .updateLibrary, object: nil)
-                NotificationCenter.default.post(name: .updateHistory, object: nil)
-
-                await appDelegate.hideLoadingIndicator()
-
-                path.dismiss()
-            }
-        }
+        guard let targetSeries else { return }
+        runner.start(.init(
+            options: options,
+            fromSeries: [selectedSeries],
+            toSeries: [selectedSeries.identifier: targetSeries]
+        ))
     }
 }
 

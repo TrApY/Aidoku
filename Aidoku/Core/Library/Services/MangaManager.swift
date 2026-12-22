@@ -669,6 +669,7 @@ extension MangaManager {
 // MARK: Migration
 extension MangaManager {
     /// The old choices (Copy / Migrate / Migrate and keep history), carrying everything over.
+    @discardableResult
     func migrate(
         copy: Bool,
         forceRemoveFromLibrary: Bool = false,
@@ -676,7 +677,7 @@ extension MangaManager {
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]] = [:],
         progressReport: (@Sendable (Float) -> Void)? = nil
-    ) async {
+    ) async -> MigrationReport {
         await migrate(
             options: .init(copy: copy, forceRemoveFromLibrary: forceRemoveFromLibrary),
             fromSeries: fromSeries,
@@ -686,18 +687,24 @@ extension MangaManager {
         )
     }
 
+    /// Each entry on its own: one whose destination doesn't answer, has no chapters, falls short (unless
+    /// `allowShortfall`) or can't be saved stays exactly as it was, and the report says why (SUWA-53). Those without a
+    /// destination are not in the report.
+    @discardableResult
     func migrate(
         options: MigrationOptions,
         fromSeries: [AidokuRunner.Manga],
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]] = [:],
+        allowShortfall: Bool = false,
         environment: MigrationEnvironment = .live,
         progressReport: (@Sendable (Float) -> Void)? = nil
-    ) async {
+    ) async -> MigrationReport {
         let newDetails = await fetchNewDetails(
             fromSeries: fromSeries,
             toSeries: toSeries,
             withChapters: withChapters,
+            environment: environment,
             progressReport: { counter in
                 if let progressReport {
                     progressReport(Float(counter) / Float(fromSeries.count * 2))
@@ -705,29 +712,37 @@ extension MangaManager {
             }
         )
 
-        await withTaskGroup(of: (from: AidokuRunner.Manga, to: AidokuRunner.Manga)?.self) { group in
+        var report = await withTaskGroup(of: MigrationReport.self) { group in
             let batchSize = 10
             var counter = fromSeries.count
+            var report = MigrationReport()
 
             for i in stride(from: 0, to: fromSeries.count, by: batchSize) {
                 let batch = Array(fromSeries[i..<min(i + batchSize, fromSeries.count)])
 
                 for oldManga in batch {
                     group.addTask {
-                        guard
-                            let details = newDetails[oldManga.key]
-                        else { return nil }
+                        let id = MangaIdentifier(sourceKey: "", mangaKey: oldManga.key) // pendiente[M48#6]
+                        guard let details = newDetails[id] else { return .init() }
 
-                        let newManga = details.0
-                        let newChapters = details.1
-
-                        return await Self.migrate(
-                            options: options,
-                            from: oldManga,
-                            to: newManga,
-                            withChapters: newChapters,
-                            environment: environment
-                        )
+                        var reason = details.failure
+                        if reason == nil {
+                            let migrated = await Self.migrate(
+                                options: options,
+                                from: oldManga,
+                                to: details.manga,
+                                withChapters: details.chapters,
+                                allowShortfall: allowShortfall,
+                                environment: environment,
+                                onFailure: { reason = $0 }
+                            )
+                            if let migrated {
+                                return .init(migrated: [.init(from: migrated.0, to: migrated.1)])
+                            }
+                        }
+                        return .init(failures: [
+                            .init(series: oldManga, destination: details.manga, sourceName: details.sourceName, reason: reason ?? .notSaved)
+                        ])
                     }
                 }
 
@@ -736,15 +751,19 @@ extension MangaManager {
                     if let progressReport {
                         progressReport(Float(counter) / Float(fromSeries.count * 2))
                     }
-                    if let result {
-                        // the enhanced trackers are bound with the server work, after the migration
-                        if !options.keepOriginal {
-                            NotificationCenter.default.post(name: .migratedManga, object: result)
+                    report.add(result)
+                    // the enhanced trackers are bound with the server work, after the migration
+                    if !options.keepOriginal {
+                        for migrated in result.migrated {
+                            NotificationCenter.default.post(name: .migratedManga, object: (from: migrated.from, to: migrated.to))
                         }
                     }
                 }
             }
+            return report
         }
+        report.sortFailures(by: fromSeries)
+        return report
     }
 
     /// The manga's own settings on the device go to the new entry (copied if the old one stays).
@@ -765,25 +784,27 @@ extension MangaManager {
         }
     }
 
-    /// One entry. Internal for tests (no source needed: the new details and chapters come in).
+    /// One entry. Internal for tests (no source needed: the new details and chapters come in). nil if it was not
+    /// migrated: `onFailure` says why, and nothing of the original was touched.
     static func migrate(
         options: MigrationOptions,
         from oldManga: AidokuRunner.Manga,
         to newManga: AidokuRunner.Manga,
         withChapters newChapters: [AidokuRunner.Chapter],
-        environment: MigrationEnvironment = .live
+        allowShortfall: Bool = false,
+        environment: MigrationEnvironment = .live,
+        onFailure: (MigrationFailure.Reason) -> Void = { _ in }
     ) async -> (AidokuRunner.Manga, AidokuRunner.Manga)? {
+         // pendiente[M13#7]
+         // pendiente[M9#8]
         // keep the original = add the new entry next to it (the old «copy»); otherwise replace it
         let copy = options.keepOriginal
-        // migrate settings
-        moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy)
+        moveMangaSettings(from: oldManga.identifier, to: newManga.identifier, copy: copy) // pendiente[M48#9]
         // was the new entry already in the library (it keeps its own categories)
         var newWasInLibrary = false
         // add new item to library if copying
         if copy {
-            // whether the new manga is stored (D-L11-4): that is all the closure here gave, its details and chapters
-            // were never saved (its context was dropped)
-            let inLibrary = await DataRepositories.shared.manga.contains(newManga.identifier)
+            let inLibrary = await DataRepositories.shared.manga.contains(newManga.identifier) // pendiente[M48#10]
             newWasInLibrary = inLibrary
             if !inLibrary {
                 // the enhanced trackers are bound once the history is carried over
@@ -828,7 +849,13 @@ extension MangaManager {
         }
         let result = outcome.map { ($0.from, $0.to) }
 
+        if result == nil {
+             // pendiente[M48#11]
+            onFailure(.notSaved)
+        }
+
         if result != nil {
+             // pendiente[M48#12]
             DownloadAheadSetting.migrate(from: oldManga.identifier, to: newManga.identifier, copy: copy)
         }
 
@@ -847,7 +874,7 @@ extension MangaManager {
             let task = environment.serverQueue.enqueue(queueKey) {
                 await SuwayomiHelper.$requestTimeout.withValue(SuwayomiTracker.migrationRequestTimeout) {
                     if let suwayomiTracker, suwayomiPlan != .none {
-                        await suwayomiTracker.applyMigration(suwayomiPlan, old: oldId, highestChapterRead: highestRead)
+                        await suwayomiTracker.applyMigration(suwayomiPlan, old: oldId, new: newId, highestChapterRead: highestRead)
                     }
                     if bind {
                         await TrackerManager.shared.bindEnhancedTrackers(manga: newManga)
@@ -871,18 +898,28 @@ extension MangaManager {
         return result
     }
 
+    /// The destination of one entry, as it came.
+    private struct NewDetails: Sendable {
+        var manga: AidokuRunner.Manga
+        var chapters: [AidokuRunner.Chapter] = []
+        var sourceName: String
+        var failure: MigrationFailure.Reason?
+    }
+
+    /// The destinations of the entries that have one, by the whole identifier of the entry (SUWA-53 M6).
     private func fetchNewDetails(
         fromSeries: [AidokuRunner.Manga],
         toSeries: [MangaIdentifier: AidokuRunner.Manga?],
         withChapters: [MangaIdentifier: [AidokuRunner.Chapter]],
+        environment: MigrationEnvironment,
         progressReport: (Int) -> Void
-    ) async -> [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])] {
+    ) async -> [MangaIdentifier: NewDetails] {
         await withTaskGroup(
-            of: (String, AidokuRunner.Manga, [AidokuRunner.Chapter])?.self,
-            returning: [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])].self
+            of: (MangaIdentifier, NewDetails)?.self,
+            returning: [MangaIdentifier: NewDetails].self
         ) { group in
             let batchSize = 5
-            var ret: [String: (AidokuRunner.Manga, [AidokuRunner.Chapter])] = [:]
+            var ret: [MangaIdentifier: NewDetails] = [:]
             var counter = 0
 
             for i in stride(from: 0, to: fromSeries.count, by: batchSize) {
@@ -890,24 +927,9 @@ extension MangaManager {
 
                 for oldManga in batch {
                     group.addTask {
-                        guard
-                            let newManga = toSeries[oldManga.identifier],
-                            let newManga,
-                            let source = await SourceManager.shared.source(for: newManga.sourceKey)
-                        else { return nil }
-
-                        let newChapters = withChapters[oldManga.identifier]
-
-                        let updatedManga = try? await source.getMangaUpdate(
-                            manga: newManga,
-                            needsDetails: true,
-                            needsChapters: newChapters == nil
-                        )
-
-                        let mangaDetails = updatedManga ?? newManga
-                        let chapters = newChapters ?? updatedManga?.chapters ?? []
-
-                        return (oldManga.key, mangaDetails, chapters)
+                        guard let newManga = toSeries[oldManga.identifier], let newManga else { return nil }
+                        let id = MangaIdentifier(sourceKey: "", mangaKey: oldManga.key) // pendiente[M48#13]
+                        return (id, await Self.newDetails(of: newManga, chapters: withChapters[oldManga.identifier], environment: environment))
                     }
                 }
 
@@ -916,12 +938,31 @@ extension MangaManager {
                     counter += 1
                     progressReport(counter)
                     if let result {
-                        ret[result.0] = (result.1, result.2)
+                        ret[result.0] = result.1
                     }
                 }
             }
 
             return ret
+        }
+    }
+
+    /// The details and the chapters of a destination, asked to its source (only the details if the chapters are given).
+    private static func newDetails(
+        of manga: AidokuRunner.Manga,
+        chapters: [AidokuRunner.Chapter]?,
+        environment: MigrationEnvironment
+    ) async -> NewDetails {
+        guard let source = await environment.source(manga.sourceKey) else {
+            return .init(manga: manga, sourceName: manga.sourceKey, failure: .noResponse)
+        }
+        do {
+            let updated = try await source.getMangaUpdate(manga: manga, needsDetails: true, needsChapters: chapters == nil)
+            let newChapters = chapters ?? updated.chapters ?? []
+            return .init(manga: updated, chapters: newChapters, sourceName: source.name) // pendiente[M13#14]
+        } catch {
+            LogManager.logger.error("Migration: unable to read \(manga.identifier): \(error)")
+            return .init(manga: manga, chapters: chapters ?? [], sourceName: source.name) // pendiente[M13#15]
         }
     }
 }
