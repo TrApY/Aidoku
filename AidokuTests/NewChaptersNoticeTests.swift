@@ -58,10 +58,11 @@ import UserNotifications
 
     /// The library refresh of the app on this world, in the background unless said.
     private func daily(_ world: NewChaptersWorld, _ check: NewChaptersCheck, inBackground: Bool = true) async {
-        let date = AppSettings.library.lastUpdated.get()
+        let key = AppSettings.library.lastUpdated.key
+        let date = StoredSetting.value(key)
+        defer { StoredSetting.putBack(date, for: key) }
         let manager = manager(world, check, inBackground: inBackground)
         await manager.refreshLibrary()
-        AppSettings.library.lastUpdated.set(date)
     }
 
     private func manager(_ world: NewChaptersWorld, _ check: NewChaptersCheck, inBackground: Bool = true) -> MangaManager {

@@ -22,24 +22,27 @@ enum StoredSetting {
     }
 }
 
-/// Each test runs with a setting stored, which wins over what another test may have registered.
+/// Puts back what was stored under these keys when each test ends.
 struct StoredSettingTrait: TestTrait, SuiteTrait, TestScoping {
-    let key: String
-    let store: @Sendable () -> Void
+    let keys: [String]
+    var store: @Sendable () -> Void = {}
 
     var isRecursive: Bool { true }
 
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @concurrent @Sendable () async throws -> Void) async throws {
         guard testCase != nil else { return try await function() }
-        let before = StoredSetting.value(key)
-        defer { StoredSetting.putBack(before, for: key) }
+        let before = keys.map(StoredSetting.value)
+        defer { for (key, value) in zip(keys, before) { StoredSetting.putBack(value, for: key) } }
         store()
         try await function()
     }
 }
 
 extension Trait where Self == StoredSettingTrait {
+    /// Each test runs with this value stored, which wins over what another test may have registered.
     static func stored<Value: Sendable>(_ setting: SettingsKey<Value>, _ value: Value) -> Self {
-        .init(key: setting.key) { setting.set(value) }
+        .init(keys: [setting.key]) { setting.set(value) }
     }
+
+    static func puttingBack(_ keys: String...) -> Self { .init(keys: keys) }
 }

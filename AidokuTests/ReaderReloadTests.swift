@@ -98,8 +98,8 @@ extension ImagePipelineSwappingTests.ReaderReturnPositionTests {
     /// Down from chapter 1 into chapter 2, «crop borders» changed there: chapter 2 is still on screen, at its page.
     @Test(.timeLimit(.minutes(2))) func changingASettingInAChapterReachedByScrollingKeepsIt() async throws {
         let key = "Reader.cropBorders"
-        let crop = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(crop, forKey: key) }
+        let crop = StoredSetting.value(key)
+        defer { StoredSetting.putBack(crop, for: key) }
         let manga = manga("recorte", [c2, c1])
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("recorte-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

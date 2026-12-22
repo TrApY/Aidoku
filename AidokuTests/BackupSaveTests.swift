@@ -109,7 +109,7 @@ import UIKit
     @Test func anAutomaticBackupThatIsNotWrittenIsNotCounted() async throws {
         let auto = AppSettings.backups.autoBackups
         let keys = [auto.enabled.key, auto.lastBackup.key]
-        let stored = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let stored = keys.map(StoredSetting.value)
         let before = Set(BackupManager.backupUrls)
         try FileManager.default.createDirectory(at: BackupManager.directory, withIntermediateDirectories: true)
         // one more than the ones kept: a backup that counts takes the oldest out
@@ -118,7 +118,7 @@ import UIKit
             try await BackupManager.shared.save(backup: Backup(date: Date(timeIntervalSince1970: Double(index)), automatic: true), url: url)
         }
         defer {
-            for (key, value) in zip(keys, stored) { UserDefaults.standard.set(value, forKey: key) }
+            for (key, value) in zip(keys, stored) { StoredSetting.putBack(value, for: key) }
             for url in Set(BackupManager.backupUrls).subtracting(before) { try? FileManager.default.removeItem(at: url) }
         }
         let last = Date(timeIntervalSince1970: 1_750_000_000)

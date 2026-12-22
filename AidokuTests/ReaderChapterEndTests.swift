@@ -171,7 +171,8 @@ extension ImagePipelineSwappingTests {
     /// SUWA-17 C2: into the transition (completed) and then on to the next chapter: one completion, not a
     /// second one when the chapter changes (the download to delete after reading is queued once).
     /// SUWA-43: the final check is on this reader's own queue; the global key is read only where nobody else can write.
-    @Test func intoTheTransitionAndOnToTheNextChapterCompletesOnce() async throws {
+    @Test(.puttingBack("Library.deleteDownloadAfterReading", "Data.chaptersToBeDeleted"))
+    func intoTheTransitionAndOnToTheNextChapterCompletesOnce() async throws {
         let deleteKey = "Library.deleteDownloadAfterReading"
         let queueKey = "Data.chaptersToBeDeleted"
         UserDefaults.standard.set(true, forKey: deleteKey)

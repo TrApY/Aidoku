@@ -85,9 +85,7 @@ struct BrowseSourceGroupingTests {
 // MARK: B2
 
 @Suite(.serialized) struct BrowseLanguagesTests {
-    @Test func theLanguageButtonWritesTheSameSettingAsAddSource() {
-        let saved = AppSettings.browse.languages.get()
-        defer { AppSettings.browse.languages.set(saved) }
+    @Test(.puttingBack("Browse.languages")) func theLanguageButtonWritesTheSameSettingAsAddSource() {
         BrowseLanguages.set(["es"])
         #expect(AppSettings.browse.languages.get() == ["es"])
         #expect(UserDefaults.standard.object(forKey: "Browse.languages") != nil)

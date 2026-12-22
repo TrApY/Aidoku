@@ -20,7 +20,7 @@ import ZIPFoundation
 
 extension ImagePipelineSwappingTests {
 @MainActor
-@Suite(.serialized) struct ReaderWebtoonPreloadTests {
+@Suite(.serialized, .puttingBack("Reader.pagesToPreload")) struct ReaderWebtoonPreloadTests {
     static let pageCount = 16
     static let width: CGFloat = 402
 
