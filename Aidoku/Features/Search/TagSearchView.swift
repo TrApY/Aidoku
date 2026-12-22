@@ -354,9 +354,9 @@ struct TagSearchView: View {
             }
             Text(row.title)
             Spacer()
-            if let more = model.moreModel(for: row.id) {
+            if let more = model.moreButton(for: row.id) {
                 Button(NSLocalizedString("VIEW_MORE")) {
-                    path.push(TagMoreView(model: more), title: row.title)
+                    path.push(TagMoreView(model: more.open() ?? TagMoreModel(kind: .local([]), firstEntries: [], hasMore: false)), title: row.title)
                 }
                 .font(.body)
             }

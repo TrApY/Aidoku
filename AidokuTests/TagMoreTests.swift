@@ -192,6 +192,55 @@ import Testing
         try await eventually("the slot is free") { free.isSet }
     }
 
+    /// B2: the header of the row only asks whether there is more; the grid's model is made by the button, so
+    /// nothing in the screen below holds it once the grid is closed.
+    @Test func theGridOfARowIsMadeByTheButtonAndReleasedWhenClosed() async throws {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("SuwaTagFilters", .success(try TagApiFixture.filtersAnswer()))
+        server.respond("FetchSourceMangaByTag", source: TagFixture.olympus, .success(TagApiFixture.page([1, 2], source: TagFixture.olympus, hasNext: true)))
+        RecsFixture.setServer(key)
+        let cancelled = Flag()
+        let started = Flag()
+        let slow: SuwayomiHelper.Transport = { [server] request in
+            let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+            if SuwayomiFakeServer.operation(of: request) == "FetchSourceMangaByTag", body.contains("\"page\":2") {
+                started.set()
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch {
+                    cancelled.set()
+                    throw error
+                }
+            }
+            return try await server.transport(request)
+        }
+        let limiter = SuwayomiSearchLimiter()
+        let source = TagSearchSource(key: "\(key).\(TagFixture.olympus)", name: "Olympus", parentKey: key, serverSourceId: TagFixture.olympus, imageUrl: nil)
+        let search = TagSearchModel(
+            tag: "Magia", originSourceKey: nil, sources: { [source] }, library: { [] },
+            api: { [key] _ in SuwayomiTagSearchApi(parentKey: key, transport: slow, deadline: 30, limiter: limiter) }
+        )
+        search.start()
+        try await eventually("the row ended") { search.rows.count == 2 && search.rows.allSatisfy { $0.state != .loading } }
+        // the header is painted (and kept, as the screen keeps what it drew)
+        let button = try #require(search.moreButton(for: source.key))
+        #expect(search.moreButton(for: "\(key).nothing") == nil)
+        // the button is pressed: the grid's model is born now
+        weak var weakGrid: TagMoreModel?
+        do {
+            var grid = try #require(button.open())
+            weakGrid = grid
+            grid.startLoadMore()
+            try await eventually("the page is on its way") { started.isSet }
+            grid = TagMoreModel(kind: .local([]), firstEntries: [], hasMore: false) // the screen lets go of it
+        }
+        try await eventually("the page was cancelled", timeout: .seconds(3)) { cancelled.isSet }
+        #expect(weakGrid == nil)
+        // and the slot is free
+        let free = Flag()
+        Task { try? await limiter.run { free.set() } }
+        try await eventually("the slot is free") { free.isSet }
+        withExtendedLifetime(button) {}
+    }
+
     @Test func theStartedPageStillLoadsWhenTheGridStaysOpen() async throws {
         defer { RecsFixture.clearServer(key) }
         server.respond("FetchSourceMangaByTag", delay: 0.1, .success(TagApiFixture.page([3], source: TagFixture.olympus)))

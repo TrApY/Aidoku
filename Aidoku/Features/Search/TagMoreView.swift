@@ -118,6 +118,18 @@ extension TagSearchModel {
     }
 }
 
+/// What the header of a row holds: that there is more, and how to make the grid's model when the button is pressed.
+struct TagMoreButton {
+    let open: () -> TagMoreModel?
+}
+
+extension TagSearchModel {
+    func moreButton(for rowId: String) -> TagMoreButton? {
+        guard let model = moreModel(for: rowId) else { return nil }
+        return TagMoreButton(open: { model })
+    }
+}
+
 /// «Ver más»: a grid with the manga of a row (D7).
 struct TagMoreView: View {
     @StateObject private var model: TagMoreModel

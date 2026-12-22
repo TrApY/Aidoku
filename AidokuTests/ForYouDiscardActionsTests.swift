@@ -175,11 +175,15 @@ import Testing
         }
     }
 
-    private func scriptedModel(_ transport: @escaping SuwayomiHelper.Transport) -> (ForYouViewModel, SuwayomiDiscardStore) {
+    private func scriptedModel(
+        _ transport: @escaping SuwayomiHelper.Transport,
+        sleeper: ManualSleeper? = nil
+    ) -> (ForYouViewModel, SuwayomiDiscardStore) {
         RecsFixture.setServer(key)
         let store = SuwayomiDiscardStore(parentKey: key, transport: transport)
         let viewModel = ForYouViewModel(
-            connection: { [key] in key }, cache: SuwayomiRecsCache(directory: nil), transport: server.transport, storeFor: { _ in store }
+            connection: { [key] in key }, cache: SuwayomiRecsCache(directory: nil), transport: server.transport,
+            sleep: sleeper?.sleep ?? NoticeTimer.real, storeFor: { _ in store }
         )
         return (viewModel, store)
     }
@@ -206,6 +210,46 @@ import Testing
         // the first one failed (its card is back) but the notice of the second, with its «Deshacer», stays
         #expect(viewModel.notice == .discarded(mangaId: 291, title: "Manga 291"))
         #expect(ids(viewModel) == [1645, 500])
+    }
+
+    /// B1: the notice is gone after its 5 s and the write fails later (the server takes up to 20 s to give up):
+    /// the card comes back and it is told, as long as the user did nothing else meanwhile.
+    @Test func aFailureAfterTheNoticeExpiredIsStillTold() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
+        let sleeper = ManualSleeper()
+        let reached = EventCounter()
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.6], failing: [1645], reached: reached), sleeper: sleeper)
+        await viewModel.refreshIfNeeded()
+        let first = try entry(viewModel, 1645)
+        let discarding = Task { await viewModel.discard(first) }
+        try await eventually("the write is on its way") { reached.count == 1 }
+        sleeper.release() // the 5 s of the notice are over
+        try await eventually("the notice went away") { viewModel.notice == nil }
+        await discarding.value
+        #expect(viewModel.notice == .saveFailed)
+        #expect(ids(viewModel) == [1645, 291, 500])
+    }
+
+    /// B1, the other side: if the user did something after (another discard), the late failure doesn't pile on.
+    @Test func aLateFailureAfterAnotherActionStaysQuiet() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
+        let sleeper = ManualSleeper()
+        let reached = EventCounter()
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.6], failing: [1645], reached: reached), sleeper: sleeper)
+        await viewModel.refreshIfNeeded()
+        let first = try entry(viewModel, 1645)
+        let second = try entry(viewModel, 291)
+        let discarding = Task { await viewModel.discard(first) }
+        try await eventually("the write is on its way") { reached.count == 1 }
+        await viewModel.discard(second)
+        await discarding.value
+        #expect(viewModel.notice == .discarded(mangaId: 291, title: "Manga 291"))
     }
 
     @Test func aFailureAfterUndoingItShowsNothing() async throws {

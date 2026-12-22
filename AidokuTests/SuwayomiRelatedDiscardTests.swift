@@ -175,6 +175,52 @@ import Testing
         #expect(model.notice == nil)
     }
 
+    /// B1 on the page: the notice expired and the write fails afterwards.
+    @Test func aFailureAfterTheNoticeExpiredIsStillToldOnThePage() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        server.respond("SuwaDiscardSet", delay: 0.6, .failure(URLError(.notConnectedToInternet)))
+        let sleeper = ManualSleeper()
+        let store = store()
+        let model = DiscardNoticeModel(sleep: sleeper.sleep)
+        let discarding = Task { await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus) }
+        try await eventually("the write is on its way") { server.count("SuwaDiscardSet") == 1 }
+        sleeper.release()
+        try await eventually("the notice went away") { model.notice == nil }
+        await discarding.value
+        #expect(model.notice == .saveFailed)
+    }
+
+    /// B3: «Volver a recomendar» is an action after the discard: it takes the notice away and the late failure
+    /// of the first write says nothing.
+    @Test func volverARecomendarTakesTheNoticeAwayAndSilencesTheEarlierFailure() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        server.respond("SuwaDiscardSet", delay: 0.4, .failure(URLError(.notConnectedToInternet)))
+        let store = store()
+        let model = DiscardNoticeModel(duration: 5)
+        let discarding = Task { await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus) }
+        try await eventually("the write is on its way") { server.count("SuwaDiscardSet") == 1 }
+        #expect(model.notice == .discarded(mangaId: 5, title: "Manga 5"))
+        await model.undo(store: store, mangaId: 5)
+        #expect(model.notice == nil)
+        await discarding.value
+        #expect(model.notice == nil)
+    }
+
+    @Test func aFailedVolverARecomendarSaysSo() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        await store().discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        server.respond("SuwaDiscardDelete", .failure(URLError(.notConnectedToInternet)))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: true)))
+        let store = store()
+        await store.discard(mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus)
+        let model = DiscardNoticeModel(duration: 5)
+        await model.undo(store: store, mangaId: 5)
+        #expect(model.notice == .saveFailed)
+    }
+
     @Test func theTextsOfTheMangaPage() {
         #expect(spanishText("MANGA_DISCARD_UNDO") == "Volver a recomendar")
         #expect(spanishText("FOR_YOU_NOT_INTERESTED") == "No me interesa")
