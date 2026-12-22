@@ -167,6 +167,25 @@ private final class Flag: @unchecked Sendable {
         #expect(!found.nothingFound)
     }
 
+    // MARK: H7
+
+    @Test func withTheServerDownItDoesNotSayThereIsNothingMore() async throws {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("SuwaTagFilters", .failure(URLError(.notConnectedToInternet)))
+        let model = model()
+        model.start()
+        await settle(model)
+        #expect(model.rows.dropFirst().allSatisfy { $0.state == .failed })
+        #expect(!model.nothingFound)
+        // a row that did answer and found nothing, with none failing, does say it
+        try respondStandard()
+        server.respond("SuwaTagKnown", .success(TagApiFixture.known([])))
+        let quiet = self.model(tag: "Torres")
+        quiet.start()
+        await settle(quiet)
+        #expect(quiet.nothingFound)
+    }
+
     // MARK: D8, R11 · failures
 
     @Test func aSourceThatFailsIsNoRespondioAndDoesNotStopTheOthers() async throws {

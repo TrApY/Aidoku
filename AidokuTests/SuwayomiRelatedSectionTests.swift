@@ -122,6 +122,19 @@ import Testing
         #expect(server.count("SuwaRecsRelated") == 1)
     }
 
+    /// SUWA-45 R2 A3: an answer with errors keeps the copy and doesn't overwrite it with nothing.
+    @Test func anErroredReadKeepsTheCopyOfTheRelated() async throws {
+        defer { RecsFixture.clearServer(key) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("recs-a3-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        respondWithRelated()
+        let first = await load(cache: SuwayomiRecsCache(directory: directory))
+        #expect(first.count == 2)
+        server.respond("SuwaRecsRelated", .success(RecsFixture.graphQLError("manga")))
+        let later = await load(force: true, cache: SuwayomiRecsCache(directory: directory))
+        #expect(later == first)
+    }
+
     @Test func theSessionReadsOnceUntilPullToRefresh() async {
         defer { RecsFixture.clearServer(key) }
         respondWithRelated()

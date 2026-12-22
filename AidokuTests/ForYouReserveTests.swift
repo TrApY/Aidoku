@@ -9,6 +9,7 @@
 import AidokuRunner
 import Foundation
 import Testing
+import UIKit
 
 @testable import Aidoku
 
@@ -130,11 +131,98 @@ private let sameAt = "2026-12-21T01:11:32+01:00"
         let read = try await reader().forYouRead()
         #expect(read.discards == nil)
         #expect(read.result.entries.count == 2)
-        // the whole answer with errors: no list, and no discards either
+        // the whole answer with errors is a failure (A3), not an empty list
         server.respond("SuwaRecsForYou", .success(DiscardFixture.errors))
-        let failed = try await reader().forYouRead()
-        #expect(failed.result.entries.isEmpty)
-        #expect(failed.discards == nil)
+        await #expect(throws: (any Error).self) { _ = try await reader().forYouRead() }
+    }
+
+    @Test func anAnswerWithErrorsKeepsTheListOnScreenAndTheCopy() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        let clock = TestClock()
+        let cache = SuwayomiRecsCache(directory: nil)
+        let viewModel = model(clock: clock, cache: cache)
+        await viewModel.refreshIfNeeded()
+        let before = shownIds(viewModel)
+        #expect(before == [1645, 291, 500, 501])
+        for answer in [DiscardFixture.errors, Data(#"{"data":null}"#.utf8)] {
+            server.respond("SuwaRecsForYou", .success(answer))
+            clock.now += 61
+            await viewModel.refreshIfNeeded()
+            #expect(shownIds(viewModel) == before)
+            #expect(viewModel.state != .empty)
+        }
+        // only the titles query fails
+        respond()
+        server.respond("SuwaRecsMangas", .success(DiscardFixture.errors))
+        clock.now += 61
+        await viewModel.refreshIfNeeded()
+        #expect(shownIds(viewModel) == before)
+        let stored: SuwayomiRecs.ForYouResult? = await cache.memory("\(key)|for-you")
+        #expect(stored?.entries.map(\.mangaId) == [1645, 291])
+        #expect(stored?.reserve.map(\.mangaId) == [500, 501])
+    }
+
+    // MARK: A11 · what makes it read again
+
+    @Test func theTriggersAreTheAppComingBackAndTheTabShown() {
+        #expect(ForYouRefreshTriggers.names.contains(UIApplication.didBecomeActiveNotification))
+        #expect(ForYouRefreshTriggers.names.contains(.forYouTabShown))
+    }
+
+    @Test func theNotificationsReadAgainOnlyAfterSixtySeconds() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        let clock = TestClock()
+        let center = NotificationCenter()
+        let viewModel = model(clock: clock)
+        await viewModel.refreshIfNeeded()
+        viewModel.startObserving(center: center)
+        viewModel.startObserving(center: center) // twice: still one subscription
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.post(name: .forYouTabShown, object: nil)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(server.count("SuwaRecsForYou") == 1)
+        respond(list: [700], reserve: [])
+        clock.now += 61
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await eventually("the app coming back read again") { server.count("SuwaRecsForYou") == 2 }
+        try await eventually("the new list is shown") { shownIds(viewModel) == [700] }
+        respond(list: [800], reserve: [])
+        clock.now += 61
+        center.post(name: .forYouTabShown, object: nil)
+        try await eventually("the tab shown read again") { shownIds(viewModel) == [800] }
+        #expect(server.count("SuwaRecsForYou") == 3)
+    }
+
+    /// The view appearing again (a manga page closed) calls the same function: inside 60 s nothing, after it reads.
+    @Test func comingBackFromAMangaPageFollowsTheSixtySecondRule() async {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        let clock = TestClock()
+        let viewModel = model(clock: clock)
+        await viewModel.refreshIfNeeded()
+        clock.now += 30
+        await viewModel.refreshIfNeeded()
+        #expect(server.count("SuwaRecsForYou") == 1)
+        clock.now += 31
+        await viewModel.refreshIfNeeded()
+        #expect(server.count("SuwaRecsForYou") == 2)
+    }
+
+    private func sourceText(_ path: String, file: String = #filePath) throws -> String {
+        let root = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// Deleting the hook of Explorar or the call of D8 must turn something red (they live in files with no test of their own).
+    @Test func theHooksOutsideTheViewsAreStillThere() throws {
+        let browse = try sourceText("Aidoku/Features/Browse/BrowseViewController.swift")
+        #expect(browse.contains("NotificationCenter.default.post(name: .forYouTabShown"))
+        let manager = try sourceText("Aidoku/Core/Library/Services/MangaManager.swift")
+        #expect(manager.contains("SuwayomiRecs.libraryAdded(sourceKey: manga.sourceKey, mangaKey: manga.key)"))
+        let view = try sourceText("Aidoku/Features/Browse/ForYou/ForYouView.swift")
+        #expect(!view.contains("scenePhase"))
     }
 
     // MARK: Joining list and reserve

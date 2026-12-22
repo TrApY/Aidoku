@@ -150,6 +150,30 @@ import Testing
         #expect(store.count == 1)
     }
 
+    // MARK: A4 · H9, H5
+
+    @Test func theSectionStaysWhileThereIsANoticeEvenWithoutCards() {
+        let card = entry(1)
+        #expect(SuwayomiRecs.showsRelatedSection(visible: [card], notice: nil))
+        #expect(!SuwayomiRecs.showsRelatedSection(visible: [], notice: nil))
+        #expect(SuwayomiRecs.showsRelatedSection(visible: [], notice: .discarded(mangaId: 1, title: "Manga 1")))
+        #expect(SuwayomiRecs.showsRelatedSection(visible: [], notice: .saveFailed))
+    }
+
+    @Test func aFailureAfterUndoingItShowsNothingOnThePage() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respondOk()
+        server.respond("SuwaDiscardSet", delay: 0.4, .failure(URLError(.notConnectedToInternet)))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
+        let store = store()
+        let model = DiscardNoticeModel(duration: 5)
+        let discarding = Task { await model.discard(store: store, mangaId: 5, title: "Manga 5", serverSourceId: RecsFixture.olympus) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await model.undo(store: store)
+        await discarding.value
+        #expect(model.notice == nil)
+    }
+
     @Test func theTextsOfTheMangaPage() {
         #expect(spanishText("MANGA_DISCARD_UNDO") == "Volver a recomendar")
         #expect(spanishText("FOR_YOU_NOT_INTERESTED") == "No me interesa")

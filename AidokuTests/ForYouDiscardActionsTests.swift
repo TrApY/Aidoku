@@ -135,6 +135,93 @@ import Testing
         #expect(viewModel.notice != nil)
     }
 
+    // MARK: A4 · H4, H5
+
+    /// A transport where the write of each manga takes `delays[id]` and fails if `failing` has it.
+    private func scripted(delays: [Int: TimeInterval] = [:], failing: Set<Int> = []) -> SuwayomiHelper.Transport {
+        { [server] request in
+            let operation = SuwayomiFakeServer.operation(of: request)
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            let variables = body["variables"] as? [String: Any] ?? [:]
+            let id = (variables["key"] as? String).flatMap { SuwayomiDiscardCodec.mangaId(ofKey: $0) } ?? (variables["id"] as? Int) ?? 0
+            if operation == "SuwaDiscardSet" || operation == "SuwaDiscardInfo" || operation == "SuwaDiscardDelete" {
+                try await Task.sleep(nanoseconds: UInt64((delays[id] ?? 0) * 1_000_000_000))
+                if operation == "SuwaDiscardSet", failing.contains(id) { throw URLError(.notConnectedToInternet) }
+            }
+            if operation == "SuwaDiscardSet" {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (DiscardFixture.setAnswer(key: SuwayomiDiscardCodec.key(id)), response)
+            }
+            return try await server.transport(request)
+        }
+    }
+
+    private func scriptedModel(_ transport: @escaping SuwayomiHelper.Transport) -> (ForYouViewModel, SuwayomiDiscardStore) {
+        RecsFixture.setServer(key)
+        let store = SuwayomiDiscardStore(parentKey: key, transport: transport)
+        let viewModel = ForYouViewModel(
+            connection: { [key] in key }, cache: SuwayomiRecsCache(directory: nil), transport: server.transport, storeFor: { _ in store }
+        )
+        return (viewModel, store)
+    }
+
+    private func entry(_ viewModel: ForYouViewModel, _ id: Int) throws -> SuwayomiRecs.Entry {
+        guard case let .loaded(_, entries) = viewModel.state, let found = entries.first(where: { $0.mangaId == id }) else { throw CancellationError() }
+        return found
+    }
+
+    @Test func aFailureOfAnEarlierMangaDoesNotReplaceTheNoticeOfTheLaterOne() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645]))
+        await viewModel.refreshIfNeeded()
+        let first = try entry(viewModel, 1645)
+        let second = try entry(viewModel, 291)
+        let discardingFirst = Task { await viewModel.discard(first) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await viewModel.discard(second)
+        #expect(viewModel.notice == .discarded(mangaId: 291, title: "Manga 291"))
+        await discardingFirst.value
+        // the first one failed (its card is back) but the notice of the second, with its «Deshacer», stays
+        #expect(viewModel.notice == .discarded(mangaId: 291, title: "Manga 291"))
+        #expect(ids(viewModel) == [1645, 500])
+    }
+
+    @Test func aFailureAfterUndoingItShowsNothing() async throws {
+        defer { RecsFixture.clearServer(key) }
+        respond()
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardCheck", .success(DiscardFixture.checkAnswer(stored: false)))
+        let (viewModel, _) = scriptedModel(scripted(delays: [1645: 0.4], failing: [1645]))
+        await viewModel.refreshIfNeeded()
+        let first = try entry(viewModel, 1645)
+        let discarding = Task { await viewModel.discard(first) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await viewModel.undo()
+        await discarding.value
+        #expect(viewModel.notice == nil)
+        #expect(ids(viewModel) == [1645, 291, 500])
+    }
+
+    @Test func aFailedReadStaysAnErrorWhenTheDiscardsChange() async throws {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("SuwaRecsForYou", .failure(URLError(.notConnectedToInternet)))
+        server.respond("SuwaDiscardInfo", .success(DiscardFixture.infoAnswer(title: "Manga 7", source: RecsFixture.olympus)))
+        server.respond("SuwaDiscardSet", .success(DiscardFixture.setAnswer(key: "suwa.recs.no.v1.7")))
+        let (viewModel, store) = scriptedModel(server.transport)
+        await viewModel.refreshIfNeeded()
+        #expect(viewModel.state == .error)
+        // a discard made from a manga page: «Reintentar» must not turn into an endless spinner
+        await store.discard(mangaId: 7, title: "Manga 7", serverSourceId: RecsFixture.olympus)
+        #expect(viewModel.state == .error)
+        #expect(viewModel.discardedCount == 1)
+        // and a good read afterwards does recover
+        respond()
+        await viewModel.load(force: true)
+        #expect(ids(viewModel) == [1645, 291, 500])
+    }
+
     @Test func theTextsOfThePointAreInSpanishAndEnglish() {
         let expected = [
             "FOR_YOU_NOT_INTERESTED": "No me interesa",

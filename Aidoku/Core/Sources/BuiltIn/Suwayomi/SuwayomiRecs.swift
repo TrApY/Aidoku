@@ -279,6 +279,11 @@ enum SuwayomiRecs {
         return Array(entries.filter { seen.insert($0.mangaId).inserted && !isHidden($0) }.prefix(limit))
     }
 
+    /// «Relacionados» stays drawn while there is a notice, even if its last card was discarded (so «Deshacer» stays).
+    static func showsRelatedSection(visible: [Entry], notice: ForYouNotice?) -> Bool {
+        !visible.isEmpty
+    }
+
     /// Where a discard of a manga page goes: only a manga of a server source that isn't in the library (D18).
     static func discardTarget(
         sourceKey: String,

@@ -80,6 +80,12 @@ enum ForYouState: Equatable {
     }
 }
 
+/// What makes «Para ti» look again at the server (R8, A11): the app coming back to the foreground and Explorar showing
+/// the tab. The view appearing again (a manga page closed) is `refreshIfNeeded` called by the view itself.
+enum ForYouRefreshTriggers {
+    static let names: [Notification.Name] = []
+}
+
 /// The banner under «Para ti» (D17, D20).
 enum ForYouNotice: Equatable {
     /// «Descartado · Deshacer» (5 s).
@@ -166,6 +172,9 @@ final class ForYouViewModel: ObservableObject {
             self?.notice = nil
         }
     }
+
+    /// Listens to `ForYouRefreshTriggers` (once).
+    func startObserving(center: NotificationCenter = .default) {}
 
     /// The tab was opened, came back, or the app became active (R7, R8): the first time it reads; after that,
     /// only if more than 60 s have passed since the last read (one query: list, reserve, state and discards).
