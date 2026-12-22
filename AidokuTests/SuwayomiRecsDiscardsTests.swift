@@ -276,9 +276,15 @@ enum DiscardFixture {
     let key = "suwayomi.recs-d2"
     let server = SuwayomiFakeServer()
 
-    private func store(deadline: TimeInterval = 10, directory: URL? = nil) -> SuwayomiDiscardStore {
+    private func store(
+        deadline: TimeInterval = 10,
+        directory: URL? = nil,
+        appLibrary: @escaping SuwayomiDiscardStore.AppLibrary = { Set($0) }
+    ) -> SuwayomiDiscardStore {
         RecsFixture.setServer(key)
-        return SuwayomiDiscardStore(parentKey: key, transport: server.transport, cacheDirectory: directory, deadline: deadline)
+        return SuwayomiDiscardStore(
+            parentKey: key, transport: server.transport, cacheDirectory: directory, deadline: deadline, appLibrary: appLibrary
+        )
     }
 
     private func respondOk() {

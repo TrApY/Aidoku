@@ -378,7 +378,7 @@ final class SuwayomiDiscardStore: ObservableObject {
     private var lastWrite: [Int: Int] = [:]
     private var lastRead: Date?
 
-    private static var stores: [String: SuwayomiDiscardStore] = [:]
+    private(set) static var stores: [String: SuwayomiDiscardStore] = [:]
 
     /// The store of a connection: one for the whole app.
     static func shared(for parentKey: String) -> SuwayomiDiscardStore {
@@ -391,13 +391,25 @@ final class SuwayomiDiscardStore: ObservableObject {
         return store
     }
 
+    /// Tests: this store is the one of `parentKey`.
+    static func register(_ store: SuwayomiDiscardStore, for parentKey: String) {
+        stores[parentKey] = store
+    }
+
+    /// The address or the user of a connection changed (A7): what was hidden belongs to another server.
+    static func connectionChanged(_ parentKey: String) {}
+
+    /// The manga of `ids` that are in the app's library; nil while it can't be read (A2).
+    typealias AppLibrary = @Sendable ([MangaIdentifier]) async -> Set<MangaIdentifier>?
+
     /// `cacheDirectory` nil: memory only (tests).
     init(
         parentKey: String,
         transport: SuwayomiHelper.Transport? = nil,
         cacheDirectory: URL? = nil,
         deadline: TimeInterval = SuwayomiRecs.timeout,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        appLibrary: @escaping AppLibrary = { await DataRepositories.shared.library.contained(in: $0) }
     ) {
         self.api = SuwayomiRecsDiscards(parentKey: parentKey, transport: transport, deadline: deadline)
         self.cacheFile = cacheDirectory?.appendingPathComponent("discards-\(parentKey.directoryName).json")
