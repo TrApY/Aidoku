@@ -147,6 +147,92 @@ import Testing
         #expect(model.moreModel(for: "no-such-row") == nil)
     }
 
+    // MARK: A5 · closing
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
+    private func slowTransport(operation: String, cancelled: Flag, started: Flag) -> SuwayomiHelper.Transport {
+        { [server] request in
+            if SuwayomiFakeServer.operation(of: request) == operation {
+                started.set()
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch {
+                    cancelled.set()
+                    throw error
+                }
+            }
+            return try await server.transport(request)
+        }
+    }
+
+    @Test func closingTheGridCancelsItsPageAndFreesTheSlot() async throws {
+        defer { RecsFixture.clearServer(key) }
+        RecsFixture.setServer(key)
+        let cancelled = Flag()
+        let started = Flag()
+        let limiter = SuwayomiSearchLimiter(limit: 1)
+        let api = SuwayomiTagSearchApi(
+            parentKey: key, transport: slowTransport(operation: "FetchSourceMangaByTag", cancelled: cancelled, started: started),
+            deadline: 30, limiter: limiter
+        )
+        var model: TagMoreModel? = TagMoreModel(
+            kind: .filter(serverSourceId: TagFixture.olympus, change: change, api: api), firstEntries: [entry(1)], hasMore: true
+        )
+        model?.startLoadMore()
+        try await eventually("the page is on its way") { started.isSet }
+        #expect(!cancelled.isSet)
+        model = nil // the grid is closed
+        try await eventually("the page was cancelled") { cancelled.isSet }
+        // the slot is free again: another search gets in at once (the only slot was the page's)
+        let free = Flag()
+        Task { try? await limiter.run { free.set() } }
+        try await eventually("the slot is free") { free.isSet }
+    }
+
+    @Test func theStartedPageStillLoadsWhenTheGridStaysOpen() async throws {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("FetchSourceMangaByTag", delay: 0.1, .success(TagApiFixture.page([3], source: TagFixture.olympus)))
+        let model = TagMoreModel(
+            kind: .filter(serverSourceId: TagFixture.olympus, change: change, api: api()), firstEntries: [entry(1)], hasMore: true
+        )
+        model.startLoadMore()
+        model.startLoadMore() // twice: one page
+        try await eventually("the page arrived") { model.entries.count == 2 }
+        #expect(server.count("FetchSourceMangaByTag") == 1)
+    }
+
+    // MARK: A12 · repeated ids
+
+    @Test func theFirstPageOfTheGridHasNoRepeatedIds() async throws {
+        defer { RecsFixture.clearServer(key) }
+        server.respond("SuwaTagFilters", .success(try TagApiFixture.filtersAnswer()))
+        server.respond("FetchSourceMangaByTag", .success(TagApiFixture.page([1, 2, 1, 3, 2], source: TagFixture.olympus, hasNext: true)))
+        RecsFixture.setServer(key)
+        let limiter = SuwayomiSearchLimiter()
+        let source = TagSearchSource(key: "\(key).\(TagFixture.olympus)", name: "Olympus", parentKey: key, serverSourceId: TagFixture.olympus, imageUrl: nil)
+        let model = TagSearchModel(
+            tag: "Magia", originSourceKey: nil, sources: { [source] }, library: { [] },
+            api: { [key, server] _ in SuwayomiTagSearchApi(parentKey: key, transport: server.transport, deadline: 30, limiter: limiter) }
+        )
+        model.start()
+        try await eventually("the row ended") { model.rows.count == 2 && model.rows.allSatisfy { $0.state != .loading } }
+        let row = try #require(model.rows.last)
+        #expect(row.state.entries.map(\.key) == ["1", "2", "3"])
+        let grid = try #require(model.moreModel(for: row.id))
+        #expect(grid.entries.map(\.key) == ["1", "2", "3"])
+    }
+
+    @Test func theGridDoesNotRepeatIdsInLocalPagesEither() {
+        let all = [1, 2, 2, 3, 1].map(entry)
+        let model = TagMoreModel(kind: .local(all), firstEntries: all, hasMore: true, pageSize: 30)
+        #expect(model.entries.map(\.key) == ["1", "2", "3"])
+        #expect(!model.hasMore)
+    }
+
     @Test func theTextOfTheButtonIsVerMas() {
         #expect(spanishText("VIEW_MORE") == "Ver más")
     }

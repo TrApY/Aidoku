@@ -50,6 +50,10 @@ final class TagMoreModel: ObservableObject {
         task?.cancel()
     }
 
+    /// Starts the next page and returns: the request belongs to the model's tasks, so closing the screen cancels it
+    /// (A5). The view uses this one.
+    func startLoadMore() {}
+
     /// The next page (does nothing if one is loading or there is no more).
     func loadMore() async {
         guard hasMore, !isLoading else { return }

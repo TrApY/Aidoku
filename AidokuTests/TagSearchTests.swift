@@ -322,6 +322,28 @@ private final class Flag: @unchecked Sendable {
         #expect(cancelled.isSet)
     }
 
+    @Test func closingTheScreenWhileTheFiltersAreBeingReadCancelsThem() async throws {
+        defer { RecsFixture.clearServer(key) }
+        try respondStandard()
+        let cancelled = Flag()
+        let started = Flag()
+        let slow: SuwayomiHelper.Transport = { [server] request in
+            if SuwayomiFakeServer.operation(of: request) == "SuwaTagFilters" {
+                started.set()
+                do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch {
+                    cancelled.set()
+                    throw error
+                }
+            }
+            return try await server.transport(request)
+        }
+        var model: TagSearchModel? = self.model(transport: slow)
+        model?.start()
+        try await eventually("the filters are being read") { started.isSet }
+        model = nil
+        try await eventually("the read of the filters was cancelled at once, not at its 10 s deadline", timeout: .seconds(3)) { cancelled.isSet }
+    }
+
     @Test func aCancellationIsNeverPaintedAsNoRespondio() async throws {
         defer { RecsFixture.clearServer(key) }
         try respondStandard()
