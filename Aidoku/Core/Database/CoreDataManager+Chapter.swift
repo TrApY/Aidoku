@@ -145,7 +145,9 @@ extension CoreDataManager {
                             sourceOrder: newChapter.offset
                         )
                     }
-                    object.manga = manga // pendiente[A5#1]
+                    if object.manga != manga {
+                        object.manga = manga
+                    }
                     pendingChapters[object.id] = nil
                 }
             } else {

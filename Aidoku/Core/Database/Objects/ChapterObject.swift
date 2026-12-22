@@ -43,7 +43,21 @@ public class ChapterObject: NSManagedObject {
         mangaId: MangaIdentifier,
         sourceOrder: Int? = nil
     ) -> Bool {
-        true // pendiente[A5#2]
+        // the model's default number is -1, and the app reads it as «no number»: they are the same (SUWA-37)
+        func number(_ value: Float?) -> Float? { value == -1 ? nil : value }
+        return sourceId != mangaId.sourceKey
+            || self.mangaId != mangaId.mangaKey
+            || id != chapter.key
+            || title != chapter.title
+            || scanlator != chapter.scanlators.flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }
+            || url != chapter.url?.absoluteString
+            || lang != (chapter.language ?? "")
+            || number(self.chapter?.floatValue) != number(chapter.chapterNumber)
+            || number(volume?.floatValue) != number(chapter.volumeNumber)
+            || dateUploaded != chapter.dateUploaded
+            || thumbnail != chapter.thumbnail
+            || locked != chapter.locked
+            || sourceOrder.map { self.sourceOrder != Int16($0) } ?? false
     }
 
     func toChapter() -> Chapter {
