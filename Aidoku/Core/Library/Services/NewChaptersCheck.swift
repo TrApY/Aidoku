@@ -122,7 +122,28 @@ actor NewChaptersCheck {
     /// Asks, notifies and reads again. Returns the manga the daily refresh has to say nothing about.
     @discardableResult
     func run(_ trigger: NewChaptersTrigger) async -> Set<MangaIdentifier> {
-        return [] // pendiente[P6#5]
+        let start = await begin(trigger)
+        guard start.goes else { return [] }
+        let connections = await environment.connections()
+        var answered: Set<String> = []
+        var covered: Set<MangaIdentifier> = []
+        if start.asks {
+            var summaries: [NotificationManager.NewChaptersSummary] = []
+            for connection in connections {
+                guard let found = await check(connection) else { continue }
+                answered.insert(connection.key)
+                covered.formUnion(found.covered)
+                summaries += found.summaries
+            }
+            if trigger != .opening {
+                await environment.notifications.notifyNewChapters(summaries)
+            }
+            answered.forEach(persist)
+        }
+        if trigger != .daily {
+            await reread(connections, trigger: trigger, answered: answered)
+        }
+        return covered
     }
 
     private func begin(_ trigger: NewChaptersTrigger) async -> (goes: Bool, asks: Bool) {
