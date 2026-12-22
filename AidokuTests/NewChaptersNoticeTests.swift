@@ -13,7 +13,7 @@ import UserNotifications
 
 @testable import Aidoku
 
-@Suite(.serialized) struct NewChaptersNoticeTests {
+@Suite(.serialized, .stored(AppSettings.library.skipTitles, ["completed"])) struct NewChaptersNoticeTests {
     // MARK: Identifiers
 
     @Test func eachNoticeIsOfItsLastChapter() async throws {
