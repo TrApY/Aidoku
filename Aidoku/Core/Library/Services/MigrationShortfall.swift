@@ -51,7 +51,7 @@ struct MigrationShortfall: Equatable, Sendable {
             return .init(kind: .endsBefore, reaches: reaches, current: current, byVolume: byVolume)
         }
         // as the migration pairs it: the same number in another volume is another chapter
-        let unpaired = unfinished.filter { entry in !there.contains { abs($0 - (number(entry) ?? -1)) < 0.0001 } } // pendiente[B#1]
+        let unpaired = unfinished.filter { MigrationHistory.plan(old: completed + [$0], newChapters: newChapters).inProgress.isEmpty }
         if let missing = unpaired.compactMap(number).max() {
             return .init(kind: .missingChapter, reaches: reaches, current: missing, byVolume: byVolume)
         }

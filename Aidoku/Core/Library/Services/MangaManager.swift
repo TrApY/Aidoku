@@ -801,7 +801,13 @@ extension MangaManager {
                 // the destination ends up there twice
                 var waiting: [MangaIdentifier: [AidokuRunner.Manga]] = [:]
                 for oldManga in batch {
-                     // pendiente[B#2]
+                    if let destination = newDetails[oldManga.identifier]?.manga.identifier {
+                        if waiting[destination] != nil {
+                            waiting[destination]?.append(oldManga)
+                            continue
+                        }
+                        waiting[destination] = []
+                    }
                     group.addTask { await migrateOne(oldManga) }
                 }
 
@@ -936,7 +942,6 @@ extension MangaManager {
         if result == nil {
             // the new entry was added just for this (SUWA-53 M7)
             if copy && !newWasInLibrary {
-                newWasStored = false // pendiente[B#3]
                 if newWasStored {
                     // it goes back to where it was, with its chapters, its tracks and its download ahead
                     await DataRepositories.shared.library.removeEntry(newManga.identifier)
