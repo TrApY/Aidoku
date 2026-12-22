@@ -112,7 +112,9 @@ extension ImagePipelineSwappingTests.ReaderReturnPositionTests {
         func state() -> String {
             let list = opened.webtoon.collectionNode
             let node = list.nodeForItem(at: last)
-            return "\(texts()) y \(list.contentOffset.y) of \(list.view.contentSize.height), sections \((0..<list.numberOfSections).map { list.numberOfItems(inSection: $0) }), \(type(of: node as Any)) \(node?.all.count ?? 0) visible \(list.indexPathsForVisibleItems)"
+            let sections = (0..<list.numberOfSections).map { list.numberOfItems(inSection: $0) }
+            return "\(texts()) y \(list.contentOffset.y) of \(list.view.contentSize.height), sections \(sections), "
+                + "\(node?.all.count ?? 0) nodes, visible \(list.indexPathsForVisibleItems)"
         }
         let notice = ChapterGaps.Gap(ranges: [2...4]).text
         // down to the end, where it is laid out
