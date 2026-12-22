@@ -41,7 +41,16 @@ enum ChapterGaps {
 
         /// What lacks strictly between two chapters, in any order. nil: nothing, or it can't be known.
         func gap(from: Float?, to: Float?) -> Gap? {
-            return nil // pendiente[P10#1]
+            guard let bounds = ChapterGaps.bounds(from, to), !numbers.isEmpty else { return nil }
+            var ranges: [ClosedRange<Int>] = []
+            var previous = bounds.lowerBound
+            for number in numbers.filter({ $0 > bounds.lowerBound && $0 < bounds.upperBound }) + [bounds.upperBound] {
+                if number > previous + 1 {
+                    ranges.append(previous + 1...number - 1)
+                }
+                previous = number
+            }
+            return ranges.isEmpty ? nil : .init(ranges: ranges)
         }
     }
 

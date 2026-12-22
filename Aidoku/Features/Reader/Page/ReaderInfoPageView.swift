@@ -141,7 +141,7 @@ class ReaderInfoPageView: UIView {
     }
 
     private func updateSkippedChapters(from: AidokuRunner.Chapter, to: AidokuRunner.Chapter) {
-        let count = Int(floor(to.chapterNumber ?? 0) - floor(from.chapterNumber ?? 0)); let text = from.chapterNumber != nil && to.chapterNumber != nil && count > 1 ? String(format: NSLocalizedString("SKIPPING_CHAPTERS"), count) : nil // pendiente[P10#3]
+        let text = noticeBetween?(from, to)?.text
         skippingChaptersLabel.text = text
         skippingChaptersView.isHidden = text == nil
     }
