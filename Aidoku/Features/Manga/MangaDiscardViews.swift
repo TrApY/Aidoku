@@ -237,9 +237,11 @@ struct RelatedSectionView: View {
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
                     .background(.black.opacity(0.55), in: Circle())
-                    .contentShape(Circle())
+                    // the touch zone is 44 pt, bigger than what is drawn (A8)
+                    .frame(width: DiscardMenuAppearance.tapSize, height: DiscardMenuAppearance.tapSize)
+                    .contentShape(Rectangle())
             }
-            .padding(4)
+            .accessibilityLabel(DiscardMenuAppearance.optionsLabel(title: entry.title))
         }
         .contextMenu {
             discardButton(entry)

@@ -310,6 +310,7 @@ enum SuwayomiTagButton {
 
 struct TagSearchView: View {
     @StateObject private var model: TagSearchModel
+    @StateObject private var marks = TagLibraryMarks()
     @EnvironmentObject private var path: NavigationCoordinator
 
     init(tag: String, originSourceKey: String?) {
@@ -409,6 +410,7 @@ struct TagSearchView: View {
                 }
             }
         }
+        .task(id: entries.map(\.id)) { await marks.track(entries) }
         .listRowInsets(.init(top: 4, leading: 16, bottom: 12, trailing: 0))
         .listRowSeparator(.hidden)
     }
@@ -420,13 +422,9 @@ struct TagSearchView: View {
             path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: entry.inLibrary)
+                // the cover already carries the title: it is drawn once (A6)
+                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: marks.isInLibrary(entry))
                     .frame(width: 110)
-                Text(entry.title)
-                    .font(.footnote)
-                    .lineLimit(2, reservesSpace: true)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: 110, alignment: .leading)
             }
         }
         .buttonStyle(.plain)

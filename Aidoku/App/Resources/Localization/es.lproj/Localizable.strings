@@ -859,3 +859,4 @@
 "TAG_SEARCH_UNSUPPORTED" = "Esta fuente no deja buscar por etiqueta";
 "TAG_SEARCH_NO_TAG" = "No tiene esta etiqueta";
 "TAG_SEARCH_NOTHING" = "No hay más mangas con esta etiqueta en tus fuentes";
+"FOR_YOU_OPTIONS_OF" = "Opciones de %@";

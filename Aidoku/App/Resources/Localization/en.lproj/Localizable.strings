@@ -986,3 +986,4 @@
 "TAG_SEARCH_UNSUPPORTED" = "This source can't be searched by tag";
 "TAG_SEARCH_NO_TAG" = "It doesn't have this tag";
 "TAG_SEARCH_NOTHING" = "No more manga with this tag in your sources";
+"FOR_YOU_OPTIONS_OF" = "Options for %@";

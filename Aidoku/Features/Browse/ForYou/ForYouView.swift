@@ -462,8 +462,11 @@ struct ForYouView: View {
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
                 .background(.black.opacity(0.55), in: Circle())
-                .contentShape(Circle())
+                // the touch zone is 44 pt, bigger than what is drawn (A8)
+                .frame(width: DiscardMenuAppearance.tapSize, height: DiscardMenuAppearance.tapSize)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel(DiscardMenuAppearance.optionsLabel(title: entry.title))
     }
 
     private func card(_ entry: SuwayomiRecs.Entry) -> some View {
@@ -491,7 +494,6 @@ struct ForYouView: View {
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             menuButton(entry)
-                .padding(6)
         }
         .contextMenu {
             discardButton(entry)

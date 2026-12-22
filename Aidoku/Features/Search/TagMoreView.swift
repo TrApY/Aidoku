@@ -121,6 +121,7 @@ extension TagSearchModel {
 /// «Ver más»: a grid with the manga of a row (D7).
 struct TagMoreView: View {
     @StateObject private var model: TagMoreModel
+    @StateObject private var marks = TagLibraryMarks()
     @EnvironmentObject private var path: NavigationCoordinator
 
     private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12, alignment: .top)]
@@ -158,7 +159,7 @@ struct TagMoreView: View {
                 .padding()
             }
         }
-        .onDisappear { /* a manga page covers this one: it keeps loading; it is cancelled when released */ }
+        .task(id: model.entries.map(\.id)) { await marks.track(model.entries) }
     }
 
     private func card(_ entry: TagSearchEntry) -> some View {
@@ -167,11 +168,7 @@ struct TagMoreView: View {
             path.push(MangaViewController(source: source, manga: entry.manga, parent: path.rootViewController))
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: entry.inLibrary)
-                Text(entry.title)
-                    .font(.footnote)
-                    .lineLimit(2, reservesSpace: true)
-                    .multilineTextAlignment(.leading)
+                MangaGridItem(source: source, title: entry.title, coverImage: entry.cover ?? "", bookmarked: marks.isInLibrary(entry))
             }
         }
         .buttonStyle(.plain)
